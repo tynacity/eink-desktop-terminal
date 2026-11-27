@@ -1,0 +1,125 @@
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+
+from PIL import Image
+
+import main as backend
+from app_runtime import FrameWorker, RefreshState, Settings
+
+
+class DesktopRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.folder = Path(self.stack.enter_context(TemporaryDirectory()))
+        self.state = RefreshState(self.folder / "refresh-state.json")
+        self.settings = Settings(content="image", image=str(self.folder / "image.png"))
+        Image.new("1", (648, 480), 1).save(self.settings.image)
+        self.stack.enter_context(patch("app_runtime.DRAFT_FILE", self.folder / "preview.png"))
+        self.stack.enter_context(patch.object(backend, "OUTPUT", self.folder / "confirmed.png"))
+
+    def worker(self, send=True):
+        worker = FrameWorker(self.settings, self.state, send)
+        results = []
+        worker.result.connect(lambda *result: results.append(result))
+        return worker, results
+
+    def test_settings_roundtrip_and_interval_boundary(self):
+        path = self.folder / "settings.json"
+        self.settings.title = "我的桌面"
+        self.settings.save(path)
+        self.assertEqual(Settings.load(path), self.settings)
+        self.settings.interval = 179
+        with self.assertRaises(ValueError):
+            self.settings.save(path)
+
+    def test_preview_never_opens_serial_or_marks_confirmed(self):
+        worker, results = self.worker(send=False)
+        with patch.object(backend, "send_frame") as send, patch.object(backend, "resolve_port") as port:
+            worker.run()
+        send.assert_not_called()
+        port.assert_not_called()
+        self.assertEqual(results[0][0], "preview")
+        self.assertTrue((self.folder / "preview.png").exists())
+        self.assertFalse((self.folder / "confirmed.png").exists())
+        self.assertEqual(self.state.remaining(), 0)
+
+    def test_confirmed_frame_is_saved_and_cooldown_survives_restart(self):
+        def send(port, payload, mode, baud, on_payload_start, should_abort=None):
+            self.assertEqual(port, "COM9")
+            self.assertEqual(len(payload), 38880)
+            on_payload_start()
+            self.assertGreaterEqual(RefreshState(self.state.path).remaining(), 214)
+            return 2.6
+        worker, results = self.worker()
+        with patch.object(backend, "resolve_port", return_value="COM9"), \
+                patch.object(backend, "send_frame", side_effect=send):
+            worker.run()
+        self.assertEqual(results[0][0], "confirmed")
+        self.assertTrue((self.folder / "confirmed.png").exists())
+        restored = RefreshState(self.state.path)
+        self.assertTrue(179 <= restored.remaining() <= 180)
+        self.assertTrue(restored.last_confirmed)
+
+    def test_unconfirmed_frame_waits_and_preserves_last_confirmed_preview(self):
+        confirmed = self.folder / "confirmed.png"
+        confirmed.write_bytes(b"previous confirmed image")
+        def send(*args, on_payload_start, should_abort=None):
+            on_payload_start()
+            raise backend.FrameUnconfirmedError("ACK lost")
+        worker, results = self.worker()
+        with patch.object(backend, "resolve_port", return_value="COM9"), \
+                patch.object(backend, "send_frame", side_effect=send):
+            worker.run()
+        self.assertEqual(results[0][0], "unconfirmed")
+        self.assertGreaterEqual(self.state.remaining(), 179)
+        self.assertEqual(confirmed.read_bytes(), b"previous confirmed image")
+        self.assertEqual(self.state.last_confirmed, "")
+
+    def test_missing_usb_does_not_start_cooldown(self):
+        worker, results = self.worker()
+        with patch.object(backend, "resolve_port", side_effect=backend.serial.SerialException("missing")):
+            worker.run()
+        self.assertEqual(results[0][0], "waiting")
+        self.assertEqual(self.state.remaining(), 0)
+
+    def test_failed_cooldown_write_aborts_before_payload(self):
+        def send(*args, on_payload_start, should_abort=None):
+            on_payload_start()
+            self.fail("Payload should not be written without persisting the cooldown")
+        worker, results = self.worker()
+        with patch.object(backend, "resolve_port", return_value="COM9"), \
+                patch.object(backend, "send_frame", side_effect=send), \
+                patch("app_runtime.write_json", side_effect=PermissionError("read only")):
+            worker.run()
+        self.assertEqual(results[0][0], "error")
+        self.assertFalse((self.folder / "confirmed.png").exists())
+
+    def test_corrupt_runtime_falls_back_to_conservative_wait(self):
+        self.state.path.write_text("not JSON", encoding="utf-8")
+        restored = RefreshState(self.state.path)
+        self.assertGreaterEqual(restored.remaining(), 179)
+        self.assertTrue(restored.warning)
+
+    def test_system_interrupt_after_payload_never_marks_confirmed(self):
+        worker, results = self.worker()
+        def send(*args, on_payload_start, should_abort):
+            on_payload_start()
+            worker.interrupt_for_system()
+            self.assertTrue(should_abort())
+            return 2.5
+        with patch.object(backend, "resolve_port", return_value="COM9"), \
+                patch.object(backend, "send_frame", side_effect=send):
+            worker.run()
+        self.assertEqual(results[0][0], "unconfirmed")
+        self.assertEqual(self.state.last_confirmed, "")
+        self.assertGreaterEqual(self.state.remaining(), 179)
+        self.assertFalse((self.folder / "confirmed.png").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

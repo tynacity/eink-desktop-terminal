@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "term": {
+    "name": "星桥工坊 · 示例学期",
+    "first_week": 1,
+    "last_week": 4,
+    "start_date": "2026-11-23"
+  },
+  "periods": [
+    [
+      "09:15",
+      "10:00"
+    ],
+    [
+      "10:15",
+      "11:00"
+    ],
+    [
+      "13:30",
+      "14:15"
+    ],
+    [
+      "14:30",
+      "15:15"
+    ]
+  ],
+  "courses": [
+    {
+      "key": "print",
+      "name": "版画入门",
+      "weekday": 1,
+      "first": 1,
+      "last": 2,
+      "room": "纸艺室"
+    },
+    {
+      "key": "stars",
+      "name": "星图绘制",
+      "weekday": 2,
+      "first": 3,
+      "last": 4,
+      "room": "观星馆"
+    },
+    {
+      "key": "sound",
+      "name": "声音采集",
+      "weekday": 4,
+      "first": 2,
+      "last": 2,
+      "room": "回声室"
+    },
+    {
+      "key": "clay",
+      "name": "陶土塑形",
+      "weekday": 6,
+      "first": 1,
+      "last": 2,
+      "room": "陶艺室"
+    }
+  ]
+}

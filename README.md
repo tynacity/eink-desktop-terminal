@@ -1,0 +1,55 @@
+# 桌面墨水屏终端
+
+把课程、日程、待办和电脑负载显示在一块 5.83 英寸黑白墨水屏上。Windows 端通过 USB 连接 ESP32，课表和日程保存在本机。电脑端可以独立查看课表，也可以通过命令行预览画面、传图和查询设备状态。
+
+![示例课表在 648×480 墨水屏上的画面](examples/timetable-preview.png)
+
+在 Codex Desktop 中打开本仓库所在目录时，控制台可以读取该项目的本地任务状态。墨水屏刷新冷却结束后显示最新状态。三个图标均为本项目原创的 56×56 黑白像素图。
+
+| 无动态 | 工作中 | 需要确认 |
+| --- | --- | --- |
+| ![闭眼休息](desktop/avatars/idle.png) | ![正在执行指令](desktop/avatars/working.png) | ![问号气泡](desktop/avatars/confirm.png) |
+
+## 在电脑上试用
+
+在 Windows PowerShell 中进入仓库根目录。以下命令使用 Python 3.14 创建虚拟环境。
+
+```powershell
+py -3.14 -m venv desktop/.venv
+$python = ".\desktop\.venv\Scripts\python.exe"
+& $python -m pip install -r desktop/requirements.txt
+& $python agenda/agendactl.py import examples/timetable.json
+& $python agenda/agendactl.py screen --at 2026-11-28T09:30
+```
+
+示例使用虚构的「星桥工坊」课表。上面的查询会返回正在陶艺室上的「陶土塑形」，下一节是周一的「版画入门」。要在今天的页面试用，可复制示例 JSON，将 `term.start_date` 改为本周一，再从终端的「导入课表」选择自己的文件。日期按北京时间计算。
+
+- 打开课表和个人日程窗口，运行 `& $python agenda/app.py`。
+- 打开墨水屏控制台，运行 `& $python desktop/app.py`，在页面样式中选择「课表总览 · 桌面终端」。
+- 只想生成预览，可运行 `& $python desktop/einkctl.py preview --dashboard --dashboard-style timetable --output desktop/output/preview-example.png`。
+- 连接设备后，用 `& $python desktop/einkctl.py status` 查看串口和冷却状态。用 `& $python desktop/einkctl.py --help` 查看传图、自动更新等命令。
+
+## 硬件和固件
+
+本项目适配佳显 ESP32-L、DESPI-C02 和 GDEY0583T81（648×480 黑白屏）。断电后按同名引脚连接两块板，DESPI-C02 的 RESE 开关拨到 0.47 档，再连接屏幕排线。接线和排线方向详见[转接板说明](https://www.good-display.cn/product/505.html)。
+
+| 转接板 | BUSY | RES | D/C | CS | SCK | SDI | GND | 3.3V |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ESP32-L | GPIO13 | GPIO12 | GPIO14 | GPIO27 | GPIO18 | GPIO23 | GND | 3.3V |
+
+1. 从[佳显官网](https://www.good-display.cn/companyfile/851.html)下载 GDEY0583T81 的 ESP32 示例，解压版本 `A32-GDEY0583T81-FP4G-V2.0`。查找其中的 `GDEY0583T81_Arduino` 文件夹。
+2. 运行下面的命令，将第一行参数换成该文件夹的路径。脚本会核对四个驱动文件的 SHA-256，在本地副本中应用 BUSY 超时保护和局刷上一帧适配。生成的文件在 `firmware/src/vendor/`。
+3. 编译使用 PlatformIO Core。构建产物位于 `firmware/.pio/build/esp32-l/`。需要写入开发板时，连接设备，关闭占用串口的程序，再运行 `pio run -d firmware -t upload`。
+
+```powershell
+& $python firmware/prepare_driver.py "D:\Downloads\A32-GDEY0583T81-FP4G-V2.0\GDEY0583T81_Arduino"
+pio run -d firmware
+```
+
+串口协议、刷新模式和帧编码见[协议说明](protocol/specification.md)。
+
+## 源码和许可
+
+`agenda/` 包含课表窗口和命令行，`desktop/` 包含控制台、画面渲染、Codex 状态读取和串口传输。课表数据库和运行记录分别存放在 `agenda/data/` 和 `desktop/output/`，Git 会忽略这两个目录。
+
+本仓库的自有源码、示例和图标采用 [MIT 许可证](LICENSE)。图标可用 `& $python tools/draw_icons.py` 重新生成。佳显驱动由使用者从厂家单独获取。Python 依赖由各自许可证覆盖；分发含 PySide6 的 Windows 二进制包时，请参阅 [Qt 的 LGPL 分发说明](https://www.qt.io/development/open-source-lgpl-obligations)。

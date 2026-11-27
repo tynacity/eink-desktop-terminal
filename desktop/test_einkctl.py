@@ -1,0 +1,245 @@
+from collections import deque
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import MagicMock, patch
+import zlib
+
+from PIL import Image
+
+import einkctl
+import main as backend
+from app_runtime import RefreshState, Settings
+
+
+class PushTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        folder = Path(stack.enter_context(TemporaryDirectory()))
+        self.state_path = folder / "state.json"
+        self.confirmed = folder / "confirmed.png"
+        self.path = folder / "输入 图.png"
+        Image.new("RGB", (20, 20), "black").save(self.path)
+        for target, value in (
+            ("einkctl.DATA_DIR", folder), ("main.WATCH_LOCK", folder / "watcher.lock"),
+            ("app_runtime.DRAFT_FILE", folder / "preview.png"), ("main.OUTPUT", self.confirmed),
+        ):
+            stack.enter_context(patch(target, value))
+        stack.enter_context(patch.object(einkctl, "RefreshState", lambda: RefreshState(self.state_path)))
+        stack.enter_context(patch.object(Settings, "load", return_value=Settings()))
+        stack.enter_context(patch.object(backend, "resolve_port", return_value="COM9"))
+        self.device = MagicMock()
+        self.serial = stack.enter_context(patch.object(backend.serial, "Serial", return_value=self.device))
+
+    def receiver(self, ack):
+        replies = deque()
+        received = bytearray()
+        frame_id = None
+
+        def write(data):
+            nonlocal frame_id
+            if data == b"\nHELLO\n":
+                replies.append(backend.READY)
+            elif data == b"CAPS\n":
+                replies.append(backend.CAPABILITIES)
+            elif frame_id is None:
+                command, frame_id, length, _ = data.decode().split()
+                self.assertEqual((command, length), ("FAST", "38880"))
+                replies.append(f"SEND {frame_id}")
+            else:
+                received.extend(data)
+                if len(received) == 38880:
+                    replies.append(f"RECEIVED {frame_id}")
+                    crc = zlib.crc32(received)
+                    if ack == "wrong_crc":
+                        crc ^= 1
+                    if ack == "wrong_id":
+                        frame_id = str(int(frame_id) ^ 1)
+                    if ack != "missing":
+                        replies.append(f"DONE {frame_id} {crc:08X}")
+            return len(data)
+
+        def read():
+            if not replies:
+                raise backend.serial.SerialException("Device disconnected")
+            return replies.popleft().encode() + b"\n"
+
+        self.device.write.side_effect = write
+        self.device.readline.side_effect = read
+        return received
+
+    def invoke(self, *args):
+        out = StringIO()
+        with redirect_stdout(out), redirect_stderr(StringIO()):
+            code = einkctl.main(list(args))
+        return code, json.loads(out.getvalue())
+
+    def push(self, path=None):
+        return self.invoke("push", str(path or self.path))
+
+    def test_status_observes_port_and_transport_without_creating_state(self):
+        code, result = self.invoke("status")
+        self.assertEqual((code, result["status"], result["controller"], result["port"]),
+                         (0, "ready", "standalone", "COM9"))
+        self.assertIsNone(result["last_crc32"])
+        self.assertFalse(backend.WATCH_LOCK.exists())
+        self.assertFalse(self.state_path.exists())
+        with backend.acquire_watch_lock():
+            self.assertEqual(self.invoke("status")[1]["status"], "busy")
+        self.assertEqual(self.invoke("status")[1]["status"], "ready")
+        with patch.object(backend, "resolve_port", side_effect=backend.serial.SerialException("unplugged")):
+            self.assertEqual(self.invoke("status")[1]["status"], "offline")
+        with patch.object(backend, "resolve_port", side_effect=ValueError("multiple ports")):
+            self.assertEqual(self.invoke("status")[1]["status"], "port_required")
+        self.serial.assert_not_called()
+
+    def test_status_preserves_legacy_and_corrupt_records(self):
+        legacy = '{"until": 0, "last_confirmed": "2026-11-26 19:05:59"}'
+        self.state_path.write_text(legacy)
+        code, result = self.invoke("status")
+        self.assertEqual((code, result["last_confirmed"], result["last_crc32"]),
+                         (0, "2026-11-26 19:05:59", None))
+        self.assertEqual(self.state_path.read_text(), legacy)
+        self.state_path.write_text("broken")
+        self.assertEqual(self.invoke("status")[0], 4)
+        self.assertEqual(self.state_path.read_text(), "broken")
+        self.serial.assert_not_called()
+
+    def test_denied_pipe_access_is_reported_without_waiting_or_sending(self):
+        owner = einkctl.QLockFile(str(self.path.parent / "control-panel.lock"))
+        self.assertTrue(owner.tryLock(0))
+        self.addCleanup(owner.unlock)
+        denied = einkctl.QLocalSocket.LocalSocketError.SocketAccessError
+        with patch.object(einkctl.QLocalSocket, "error", return_value=denied), patch("einkctl.time.sleep") as wait:
+            code, result = self.invoke("status")
+            self.assertEqual((code, result["status"], result["reason"]), (4, "unknown", "ipc_access_denied"))
+            code, result = self.invoke("push", str(self.path), "--wait", "185")
+            self.assertEqual((code, result["status"], result["reason"]), (4, "not_sent", "ipc_access_denied"))
+        wait.assert_not_called()
+        self.serial.assert_not_called()
+
+    def test_matching_done_confirms_actual_converted_frame(self):
+        received = self.receiver("ok")
+        code, result = self.push()
+        self.assertEqual((code, result["status"]), (0, "confirmed"))
+        self.assertEqual(result["crc32"], f"{zlib.crc32(received):08X}")
+        state_bytes = self.state_path.read_bytes()
+        code, status = self.invoke("status")
+        self.assertEqual((code, status["status"], status["last_crc32"]), (0, "cooldown", result["crc32"]))
+        self.assertGreater(status["retry_after_s"], 0)
+        self.assertEqual(self.state_path.read_bytes(), state_bytes)
+        with Image.open(self.confirmed) as im:
+            self.assertEqual(im.tobytes(), received)
+            self.assertEqual((im.getpixel((0, 0)), im.getpixel((324, 240))), (255, 0))
+        code, result = self.push()
+        self.assertEqual((code, result["status"]), (3, "cooldown"))
+        self.assertGreater(result["retry_after_s"], 0)
+        self.serial.assert_called_once()
+
+    def test_adjusted_preview_and_confirmed_history_work_without_panel(self):
+        target = self.path.with_name("output.png")
+        arguments = ["--conversion", "threshold", "--invert", "--rotation", "90"]
+        code, preview = self.invoke("preview", "--image", str(self.path), "--output", str(target), *arguments)
+        self.assertEqual(code, 0)
+        self.assertFalse(self.state_path.exists())
+        self.serial.assert_not_called()
+        self.receiver("ok")
+        code, sent = self.invoke("push", str(self.path), *arguments)
+        self.assertEqual((code, sent["crc32"]), (0, preview["crc32"]))
+        code, history = self.invoke("history")
+        self.assertEqual((code, len(history["images"])), (0, 1))
+        with Image.open(history["images"][0]["path"]) as im, Image.open(target) as exported:
+            self.assertEqual(im.tobytes(), exported.tobytes())
+        self.assertEqual(self.invoke("preview", "--confirmed", "--output", str(target))[1]["crc32"], sent["crc32"])
+        Image.new("1", (648, 480), 0).save(self.confirmed)
+        self.assertEqual(self.invoke("preview", "--confirmed", "--output", str(target))[0], 4)
+        self.serial.assert_called_once()
+
+    def test_received_or_unrelated_done_never_confirms(self):
+        for ack in ("missing", "wrong_id", "wrong_crc"):
+            with self.subTest(ack=ack):
+                RefreshState(self.state_path).hold(0, confirmed=True, crc32="12345678")
+                self.receiver(ack)
+                code, result = self.push()
+                self.assertEqual((code, result["status"]), (5, "unconfirmed"))
+                self.assertFalse(self.confirmed.exists())
+                self.assertGreater(RefreshState(self.state_path).remaining(), 0)
+                self.assertEqual(self.invoke("status")[1]["last_crc32"], "12345678")
+
+    def test_wait_freezes_image_and_retries_only_within_budget(self):
+        clock = [0.0]
+        frames = []
+
+        def sleep(delay):
+            clock[0] += delay
+
+        def attempt(payload):
+            frames.append(payload)
+            if len(frames) == 1:
+                Image.new("RGB", (20, 20), "white").save(self.path)
+                return {"status": "busy"}
+            return {"status": "cooldown", "retry_after_s": 10}
+
+        with patch.object(einkctl, "push_frame", side_effect=attempt), \
+                patch("einkctl.time.monotonic", side_effect=lambda: clock[0]), \
+                patch("einkctl.time.sleep", side_effect=sleep):
+            code, result = self.invoke("push", str(self.path), "--wait", "2")
+        self.assertEqual((code, result["status"], clock[0]), (3, "cooldown", 1))
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[0], frames[1])
+        self.serial.assert_not_called()
+
+    def test_wait_allows_full_cooldown_and_never_retries_unknown_delivery(self):
+        responses = [{"status": "cooldown", "retry_after_s": 180}, {"status": "unconfirmed"}]
+        with patch.object(einkctl, "push_frame", side_effect=responses) as send, \
+                patch("einkctl.time.monotonic", side_effect=[0, 0.01]), patch("einkctl.time.sleep") as sleep:
+            code, result = self.invoke("push", str(self.path), "--wait", "180")
+        self.assertEqual((code, result["status"], send.call_count), (5, "unconfirmed", 2))
+        sleep.assert_called_once()
+
+    def test_invalid_path_and_occupied_transport_do_not_open_port(self):
+        code, result = self.push(self.path.with_suffix(".absent"))
+        self.assertEqual((code, result["status"]), (2, "invalid_image"))
+        with backend.acquire_watch_lock():
+            code, result = self.push()
+        self.assertEqual((code, result["status"]), (3, "busy"))
+        self.serial.assert_not_called()
+
+    def test_missing_device_is_not_sent(self):
+        with patch.object(backend, "resolve_port", side_effect=backend.serial.SerialException("USB unplugged")):
+            code, result = self.push()
+        self.assertEqual((code, result["status"]), (4, "not_sent"))
+        self.assertEqual(RefreshState(self.state_path).remaining(), 0)
+        self.serial.assert_not_called()
+
+    def test_corrupt_cooldown_is_repaired_for_the_next_invocation(self):
+        self.state_path.write_text("broken")
+        code, result = self.push()
+        self.assertEqual((code, result["status"]), (3, "cooldown"))
+        self.assertEqual(RefreshState(self.state_path).warning, "")
+        self.assertGreater(RefreshState(self.state_path).remaining(), 0)
+        self.serial.assert_not_called()
+
+    def test_local_save_failure_after_done_still_reports_device_confirmation(self):
+        self.receiver("ok")
+        self.device.close.side_effect = OSError("port disappeared after DONE")
+        save = backend.save_preview
+
+        def save_except_confirmed(payload, path):
+            if path == self.confirmed:
+                raise PermissionError("read only")
+            save(payload, path)
+
+        with patch.object(backend, "save_preview", side_effect=save_except_confirmed):
+            code, result = self.push()
+        self.assertEqual((code, result["status"]), (0, "confirmed"))
+        self.assertIn("read only", result["message"])
+        self.assertGreater(RefreshState(self.state_path).remaining(), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

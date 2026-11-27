@@ -1,0 +1,513 @@
+"""Exercise real Qt worker completion and desktop scheduling without hardware."""
+
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import json
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import threading
+import time
+import unittest
+import zlib
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PIL import Image
+from PySide6.QtCore import QLockFile
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+import app
+import einkctl
+from codex_events import Snapshot
+from app_runtime import RefreshState, Settings
+import main as backend
+
+qt_app = QApplication.instance() or QApplication([])
+qt_app.setQuitOnLastWindowClosed(False)
+
+
+class DesktopControlTests(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        folder = Path(self.stack.enter_context(TemporaryDirectory()))
+        self.image = folder / "image.png"
+        Image.new("1", (648, 480), 1).save(self.image)
+        settings = Settings(image=str(self.image))
+        self.state = RefreshState(folder / "state.json")
+        for target, value in (
+            ("app.DATA_DIR", folder), ("app.LOG_FILE", folder / "app.log"),
+            ("app_runtime.DRAFT_FILE", folder / "preview.png"),
+            ("main.OUTPUT", folder / "confirmed.png"),
+            ("main.WATCH_LOCK", folder / "watcher.lock"),
+            ("main.STOP_FILE", folder / "watcher.stop"),
+        ):
+            self.stack.enter_context(patch(target, value))
+        self.stack.enter_context(patch.object(Settings, "load", return_value=settings))
+        self.stack.enter_context(patch.object(app, "login_startup_enabled", return_value=False))
+        self.startup_writer = self.stack.enter_context(patch.object(app, "set_login_startup"))
+        save_settings = Settings.save
+        self.stack.enter_context(patch.object(Settings, "save", lambda value: save_settings(value, folder / "settings.json")))
+        self.stack.enter_context(patch.object(backend, "collect_status", return_value={
+            "cpu": 10, "gpu": 20, "ram": 30, "threads": 8,
+            "ram_used": 4, "ram_total": 16, "gpu_temperature": 40,
+        }))
+        self.stack.enter_context(patch.object(app, "RefreshState", return_value=self.state))
+        self.stack.enter_context(patch.object(backend, "resolve_port", return_value="COM9"))
+        self.stack.enter_context(patch.object(backend.list_ports, "comports", return_value=[]))
+        self.sender = self.stack.enter_context(patch.object(backend, "send_frame", side_effect=self.send))
+        self.window = app.MainWindow(start_enabled=False)
+        self.addCleanup(self.cleanup_window)
+        self.pump_until(lambda: self.window.worker is None and self.window.preview_payload is not None)
+
+    @staticmethod
+    def send(*args, on_payload_start, should_abort=None):
+        on_payload_start()
+        return 2.5
+
+    def pump_until(self, condition):
+        deadline = time.monotonic() + 4
+        while not condition() and time.monotonic() < deadline:
+            QTest.qWait(20)
+        self.assertTrue(condition(), "Qt task failed to finish")
+
+    def cleanup_window(self):
+        self.window.automatic = False
+        self.window.timer.stop()
+        self.window.image_preview_timer.stop()
+        if self.window.worker is not None:
+            self.window.worker.requestInterruption()
+            self.window.worker.wait(4000)
+            qt_app.processEvents()
+        self.window.release_transport()
+        self.window.tray.hide()
+        self.window.deleteLater()
+        qt_app.processEvents()
+
+    def test_preview_start_and_stop_restart_do_not_bypass_cooldown(self):
+        self.sender.assert_not_called()
+        self.window.start_updates()
+        self.pump_until(lambda: self.window.update_count == 1 and self.window.worker is None)
+        self.assertFalse(self.window.send_button.isEnabled())
+        self.window.stop_updates()
+        self.assertIsNone(self.window.transport_lock)
+        self.window.send_once()
+        self.window.start_updates()
+        QTest.qWait(60)
+        self.assertEqual(self.sender.call_count, 1)
+        self.assertGreaterEqual(self.state.remaining(), 179)
+
+    def test_external_watcher_prevents_gui_sending(self):
+        with backend.acquire_watch_lock():
+            self.window.start_updates()
+            self.window.send_once()
+            self.assertFalse(self.window.automatic)
+            self.sender.assert_not_called()
+        self.assertIn("另一个程序", self.window.notice.text())
+
+    def test_cooldown_renders_only_latest_codex_state(self):
+        self.state.hold(180)
+        monitor = SimpleNamespace(project=Path("project"), ready=threading.Event(), latest=Snapshot())
+        monitor.ready.set()
+        self.window.codex_monitor = monitor
+        self.window.follow_codex()
+        for state in ("working", "confirm", "working", "idle"):
+            monitor.latest = Snapshot(state, "thread", detail="本机 Codex 会话")
+            self.window.show_codex(monitor.latest)
+            self.assertIn(backend.CODEX_LABELS[state], self.window.codex_label.text())
+            self.window.tick()
+            self.sender.assert_not_called()
+        self.state.deadline = time.monotonic()  # Only the isolated test clock advances.
+        self.window.tick()
+        self.pump_until(lambda: self.window.worker is None)
+        self.sender.assert_called_once()
+        self.assertEqual(self.state.last_codex_state, "idle")
+        with Image.open(backend.OUTPUT) as frame, Image.open(
+                Path(__file__).resolve().parent / "avatars" / "idle.png") as avatar:
+            self.assertEqual(frame.crop((449, 14, 505, 70)).tobytes(), avatar.tobytes())
+
+    def test_cli_subprocess_pushes_through_open_panel(self):
+        folder = app.DATA_DIR
+        instance = QLockFile(str(folder / "control-panel.lock"))
+        self.assertTrue(instance.tryLock(0))
+        self.addCleanup(instance.unlock)
+        server = einkctl.listen_for_pushes(self.window, folder, self.window.push_from_cli)
+        self.addCleanup(server.close)
+        status_server = einkctl.listen_for_status(self.window, folder, self.window.cli_status)
+        self.addCleanup(status_server.close)
+        # Use an isolated IPC endpoint; this child must never open a serial port.
+        entry = ("import sys; from pathlib import Path; import einkctl as c; "
+                 "c.DATA_DIR=Path(sys.argv.pop(1)); "
+                 "c.backend.acquire_watch_lock=lambda: sys.exit(99); sys.exit(c.main())")
+        cmd = [sys.executable, "-c", entry, str(folder)]
+        push = ["push", str(self.image)]
+        for args, expected_code, expected_status in ((["status"], 0, "ready"), (push, 0, "confirmed"),
+                                                     (["status"], 0, "cooldown"), (push, 3, "cooldown")):
+            child = subprocess.Popen(cmd + args, cwd=Path(__file__).parent, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True)
+            try:
+                self.pump_until(lambda: child.poll() is not None)
+                out, err = child.communicate()
+                self.assertEqual(child.returncode, expected_code, err or out)
+                response = json.loads(out)
+                self.assertEqual(response["status"], expected_status)
+                if args == ["status"]:
+                    self.assertEqual((response["controller"], response["port"]), ("panel", "COM9"))
+                if expected_status == "confirmed":
+                    crc = response["crc32"]
+                if args == ["status"] and expected_status == "cooldown":
+                    self.assertEqual(response["last_crc32"], crc)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.communicate()
+        self.sender.assert_called_once()
+        self.assertEqual(len(self.window.recent_uploads), 1)
+
+    def test_status_distinguishes_panel_transport_from_a_pending_request(self):
+        self.assertTrue(self.window.acquire_transport())
+        self.assertEqual(self.window.cli_status()["status"], "ready")
+        self.window.pending_kind = "image"
+        self.assertEqual(self.window.cli_status()["status"], "busy")
+        self.sender.assert_not_called()
+
+    def test_control_commands_from_a_separate_cli_process(self):
+        folder = app.DATA_DIR
+        owner = QLockFile(str(folder / "control-panel.lock"))
+        self.assertTrue(owner.tryLock(0))
+        self.addCleanup(owner.unlock)
+        server = einkctl.listen_for_controls(self.window, folder, self.window.control_from_cli)
+        self.addCleanup(server.close)
+        entry = ("import sys; from pathlib import Path; import einkctl as c; "
+                 "c.DATA_DIR=Path(sys.argv.pop(1)); c.start_background_panel=lambda: sys.exit(99); "
+                 "sys.exit(c.main())")
+
+        def run(*args, code=0):
+            with subprocess.Popen([sys.executable, "-c", entry, str(folder), *args], cwd=Path(__file__).parent,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+                self.pump_until(lambda: child.poll() is not None)
+                out, err = child.communicate()
+                self.assertEqual(child.returncode, code, err or out)
+                return json.loads(out)
+
+        output = folder / "saved preview.png"
+        preview = run("preview", "--dashboard", "--output", str(output))
+        with Image.open(output) as frame:
+            self.assertEqual(preview["crc32"], f"{zlib.crc32(frame.tobytes()):08X}")
+        self.sender.assert_not_called()
+        confirmed = run("refresh")
+        self.assertEqual(confirmed["status"], "confirmed")
+        with Image.open(backend.OUTPUT) as frame:
+            self.assertEqual(confirmed["crc32"], f"{zlib.crc32(frame.tobytes()):08X}")
+        self.assertEqual(run("refresh", code=3)["status"], "cooldown")
+        self.assertTrue(run("follow")["automatic"])
+        self.assertFalse(run("pause")["automatic"])
+        queued = run("push", str(self.image), "--queue")
+        self.assertEqual((queued["status"], queued["content"], queued["pending"]), ("accepted", "image", "image"))
+        self.assertIsNone(run("cancel")["pending"])
+        self.assertEqual(run("restore")["pending"], "status")
+        self.sender.assert_called_once()
+
+    def test_cli_settings_todos_and_unsaved_form(self):
+        def invoke(**request):
+            results = []
+            self.window.control_from_cli(request, results.append)
+            return results[0]
+        self.assertEqual(invoke(command="settings", values={"interval": 1})["status"], "invalid_request")
+        saved = invoke(command="settings", values={"dashboard_style": "cards", "port": "COM12"})
+        self.assertEqual(saved["settings"]["dashboard_style"], "cards")
+        self.assertEqual(self.window.port_combo.currentData(), "COM12")
+        self.assertEqual(invoke(command="todo", operation="add", text="核对")["settings"]["todos"][0]["text"], "核对")
+        done = invoke(command="todo", operation="done", index=1)
+        self.assertTrue(done["settings"]["todos"][0]["done"])
+        self.window.title_input.setText("尚未保存")
+        self.assertEqual(invoke(command="todo", operation="remove", index=1)["reason"], "unsaved_settings")
+        self.assertEqual(self.window.title_input.text(), "尚未保存")
+        self.sender.assert_not_called()
+
+    def test_pause_during_transmission_waits_for_completion(self):
+        started = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        def send(*args, on_payload_start, should_abort=None):
+            on_payload_start()
+            started.set()
+            if not release.wait(3):
+                raise RuntimeError("test release timed out")
+            return 2.5
+        self.sender.side_effect = send
+        self.window.start_updates()
+        self.pump_until(started.is_set)
+        self.window.stop_updates()
+        self.assertIsNotNone(self.window.transport_lock)
+        with self.assertRaises(BlockingIOError):
+            backend.acquire_watch_lock()
+        release.set()
+        self.pump_until(lambda: self.window.worker is None)
+        self.assertEqual(self.window.update_count, 1)
+        self.assertIsNone(self.window.transport_lock)
+        self.assertFalse(self.window.automatic)
+
+    def test_legacy_handover_waits_for_lock_release_then_full_interval(self):
+        with backend.acquire_watch_lock():
+            self.window.stop_external()
+            self.assertTrue(backend.STOP_FILE.exists())
+            self.assertTrue(self.window.external_stop_pending)
+            self.window.start_updates()
+            self.window.send_once()
+            self.sender.assert_not_called()
+            self.window.check_external_stop()
+            self.assertTrue(self.window.external_stop_pending)
+        self.window.check_external_stop()
+        self.assertFalse(self.window.external_stop_pending)
+        self.assertFalse(backend.STOP_FILE.exists())
+        self.assertGreaterEqual(self.state.remaining(), 179)
+        self.window.start_updates()
+        self.sender.assert_not_called()
+
+    def test_import_and_conversion_never_send_or_change_active_mode(self):
+        source = self.image.with_name("wide.png")
+        Image.new("RGB", (1200, 400), "black").save(source)
+        self.assertTrue(self.window.import_image(source))
+        self.window.fit_combo.setCurrentIndex(1)
+        self.window.conversion_combo.setCurrentIndex(1)
+        self.assertEqual(len(self.window.image_payload), 38880)
+        self.assertEqual(self.window.settings.content, "status")
+        self.sender.assert_not_called()
+
+    def test_queued_upload_uses_exact_preview_and_stops_automatic_updates(self):
+        self.state.hold(180)
+        self.window.start_updates()
+        original = self.window.image_payload
+        self.window.upload_image()
+        saved_image = Path(self.window.settings.image)
+        self.assertTrue(saved_image.exists())
+        self.assertFalse(self.window.automatic)
+        self.assertTrue(self.window.settings.image_resume_updates)
+        self.assertEqual(self.window.pending_kind, "image")
+        self.sender.assert_not_called()
+        # Changing/deleting the source after approval cannot change queued bytes.
+        Image.new("RGB", (600, 300), "black").save(self.image)
+        self.window.import_image(self.image)
+        self.image.unlink()
+        self.state.deadline = 0
+        self.window.tick()
+        self.pump_until(lambda: self.window.worker is None)
+        self.assertEqual(self.sender.call_args.args[1], original)
+        self.assertNotEqual(self.window.image_payload, original)
+        self.assertIn("当前编辑预览尚未上传", self.window.image_status.text())
+        record = self.window.recent_uploads[0]
+        with Image.open(app.DATA_DIR / "recent-uploads" / (record["id"] + ".png")) as cached:
+            self.assertEqual(backend.encode_image(cached), original)
+        self.state.deadline = 0
+        self.window.tick()
+        self.assertEqual(self.sender.call_count, 1)
+
+    def test_return_preserves_status_settings_and_previous_auto_mode(self):
+        self.window.settings.title = "保留我的标题"
+        self.state.hold(180)
+        self.window.start_updates()
+        self.window.upload_image()
+        self.window.restore_status()
+        self.assertEqual(self.window.settings.content, "status")
+        self.assertEqual(self.window.settings.title, "保留我的标题")
+        self.assertTrue(self.window.automatic)
+        self.assertEqual(self.window.pending_kind, "status")
+        self.sender.assert_not_called()
+        self.state.deadline = 0
+        self.window.tick()
+        self.pump_until(lambda: self.window.worker is None)
+        self.assertEqual(self.sender.call_count, 1)
+        self.assertTrue(self.window.automatic)
+        self.assertNotEqual(self.sender.call_args.args[1], self.window.image_payload)
+
+    def test_return_from_image_keeps_manual_mode_manual(self):
+        self.window.upload_image()
+        self.pump_until(lambda: self.window.worker is None)
+        self.window.restore_status()
+        self.assertFalse(self.window.automatic)
+        self.assertEqual(self.window.pending_kind, "status")
+        self.assertIsNotNone(self.window.transport_lock)
+        self.state.deadline = 0
+        self.window.tick()
+        self.pump_until(lambda: self.window.worker is None)
+        self.assertEqual(self.sender.call_count, 2)
+        self.assertIsNone(self.window.transport_lock)
+        self.assertFalse(self.window.automatic)
+
+    def test_cancel_queued_image_releases_lock_without_upload(self):
+        self.state.hold(180)
+        self.window.upload_image()
+        self.window.cancel_pending()
+        self.assertEqual(self.window.pending_kind, "")
+        self.assertIsNone(self.window.transport_lock)
+        self.assertFalse(self.window.automatic)
+        self.sender.assert_not_called()
+        self.assertEqual(self.window.recent_uploads, [])
+
+    def test_recent_uploads_keep_five_and_restore_exact_frames_after_reload(self):
+        sent = []
+        for number in range(6):
+            picture = Image.new("1", (648, 480), 1)
+            picture.paste(0, (number * 80, 0, number * 80 + 40, 480))
+            picture.save(self.image)
+            self.window.import_image(self.image)
+            sent.append(self.window.image_payload)
+            self.state.deadline = 0
+            self.window.upload_image()
+            self.pump_until(lambda: self.window.worker is None)
+        self.assertEqual(len(self.window.recent_uploads), 5)
+        self.assertEqual(len(list((app.DATA_DIR / "recent-uploads").glob("*.png"))), 5)
+        self.image.unlink()
+        self.window.load_recent_uploads()
+        self.assertEqual(self.window.recent_combo.count(), 5)
+        self.window.invert_check.setChecked(True)
+        self.window.image_adjustments["brightness"][1].setValue(160)
+        self.window.restore_recent_upload(4)
+        self.assertEqual(self.window.image_payload, sent[1])
+        self.assertEqual(self.sender.call_count, 6)
+        # Reusing a cached frame moves it to the front without duplicating it.
+        reused = self.window.recent_uploads[4]["id"]
+        self.state.deadline = 0
+        self.window.upload_image()
+        self.pump_until(lambda: self.window.worker is None)
+        self.assertEqual(self.sender.call_args.args[1], sent[1])
+        self.assertEqual(self.window.recent_uploads[0]["id"], reused)
+        self.assertEqual(len(self.window.recent_uploads), 5)
+        self.assertEqual(len(list((app.DATA_DIR / "recent-uploads").glob("*.png"))), 5)
+
+    def test_unconfirmed_or_disconnected_upload_never_enters_recent_history(self):
+        for error in (backend.serial.SerialException("disconnected"),
+                      backend.FrameUnconfirmedError("missing DONE")):
+            self.sender.side_effect = error
+            self.state.deadline = 0
+            self.window.upload_image()
+            self.pump_until(lambda: self.window.worker is None)
+            self.assertEqual(self.window.update_count, 0)
+            self.assertEqual(self.window.recent_uploads, [])
+            self.assertFalse((app.DATA_DIR / "recent-uploads.json").exists())
+
+    def test_image_mode_refuses_periodic_upload(self):
+        self.state.hold(180)
+        self.window.upload_image()
+        self.window.cancel_pending()
+        self.window.start_updates()
+        self.assertFalse(self.window.automatic)
+        self.sender.assert_not_called()
+
+    def test_return_during_image_transfer_waits_for_completion_and_cooldown(self):
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        def send(*args, on_payload_start, should_abort=None):
+            on_payload_start()
+            started.set()
+            if not release.wait(3):
+                raise RuntimeError("test release timed out")
+            return 2.5
+        self.sender.side_effect = send
+        self.window.upload_image()
+        self.pump_until(started.is_set)
+        self.window.restore_status()
+        self.assertEqual(self.window.pending_kind, "status")
+        self.assertEqual(self.sender.call_count, 1)
+        release.set()
+        self.pump_until(lambda: self.window.worker is None)
+        self.assertEqual(self.window.pending_kind, "status")
+        self.assertGreaterEqual(self.state.remaining(), 179)
+        self.assertIsNotNone(self.window.transport_lock)
+        self.state.deadline = 0
+        self.window.tick()
+        self.pump_until(lambda: self.window.worker is None)
+        self.assertEqual(self.sender.call_count, 2)
+        self.assertEqual(self.window.settings.content, "status")
+        self.assertFalse(self.window.automatic)
+
+    def test_design_preview_and_save_preserve_active_image_mode(self):
+        self.window.settings.content = "image"
+        self.window.style_combo.setCurrentIndex(2)
+        self.window.title_input.setText("今日工作")
+        self.window.todo_input.setText("完成本地待办编辑")
+        self.window.add_todo()
+        self.window.preview_design()
+        self.pump_until(lambda: self.window.worker is None)
+        self.sender.assert_not_called()
+        self.assertEqual(self.window.settings.content, "image")
+        self.assertEqual(self.window.settings.dashboard_style, "classic")
+        self.window.apply_settings()
+        self.pump_until(lambda: self.window.worker is None)
+        self.assertEqual(self.window.settings.dashboard_style, "cards")
+        self.assertEqual(self.window.settings.todos[0]["text"], "完成本地待办编辑")
+        self.assertEqual(self.window.settings.content, "image")
+        self.startup_writer.assert_not_called()
+
+    def test_image_adjustments_survive_source_removal_and_restore(self):
+        Image.new("RGB", (800, 600), (100, 130, 160)).save(self.image)
+        self.window.import_image(self.image)
+        self.window.image_adjustments["brightness"][1].setValue(140)
+        self.window.render_image_preview()
+        expected = self.window.image_payload
+        self.image.unlink()
+        self.window.image_payload = None
+        self.window.restore_image_editor()
+        self.window.render_image_preview()
+        self.assertEqual(self.window.image_payload, expected)
+        self.assertEqual(self.window.image_adjustments["brightness"][1].value(), 140)
+        self.sender.assert_not_called()
+
+    def test_sleep_restores_auto_only_after_wait_and_reacquires_lock(self):
+        self.state.hold(180)
+        self.window.start_updates()
+        self.window.system_pause("sleep")
+        self.assertFalse(self.window.automatic)
+        self.assertFalse(self.window.timer.isActive())
+        self.window.release_transport()
+        self.window.system_resume("sleep")
+        self.assertTrue(self.window.automatic)
+        self.assertIsNotNone(self.window.transport_lock)
+        self.assertGreaterEqual(self.state.remaining(), 179)
+        self.sender.assert_not_called()
+        self.window.stop_updates()
+        self.window.system_pause("sleep")
+        self.window.system_resume("sleep")
+        self.assertFalse(self.window.automatic)
+
+    def test_sleep_cancels_queued_image_without_repeating_it(self):
+        self.state.hold(180)
+        self.window.upload_image()
+        self.window.system_pause("sleep")
+        self.window.system_resume("sleep")
+        self.assertEqual(self.window.pending_kind, "")
+        self.assertFalse(self.window.automatic)
+        self.assertIsNone(self.window.transport_lock)
+        self.state.deadline = 0
+        self.window.tick()
+        self.sender.assert_not_called()
+
+    def test_cancelled_shutdown_preserves_manual_pause(self):
+        self.state.hold(180)
+        self.window.start_updates()
+        self.window.system_pause("session")
+        self.window.stop_updates()
+        self.window.system_resume("session")
+        self.assertFalse(self.window.automatic)
+        self.assertTrue(self.window.timer.isActive())
+        self.sender.assert_not_called()
+
+    def test_login_startup_is_separate_from_auto_refresh(self):
+        self.window.login_check.setChecked(True)
+        self.window.start_check.setChecked(False)
+        self.window.apply_settings()
+        self.pump_until(lambda: self.window.worker is None)
+        self.startup_writer.assert_called_once_with(True)
+        self.assertFalse(self.window.settings.start_updates)
+        self.assertFalse(self.window.automatic)
+        self.sender.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
