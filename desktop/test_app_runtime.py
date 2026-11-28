@@ -2,6 +2,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -79,6 +80,21 @@ class DesktopRuntimeTests(unittest.TestCase):
         self.assertGreaterEqual(self.state.remaining(), 179)
         self.assertEqual(confirmed.read_bytes(), b"previous confirmed image")
         self.assertEqual(self.state.last_confirmed, "")
+
+    def test_timetable_errors_cross_process_boundary_without_sending_a_frame(self):
+        self.settings.content = "status"
+        self.settings.dashboard_style = "timetable"
+        for reply, code in ((subprocess.CompletedProcess([], 1, "", '{"code":"STORE-003","error":"locked"}'), "STORE-003"),
+                            (subprocess.CompletedProcess([], 1, "", "legacy error"), "AGENDA-003"),
+                            (subprocess.CompletedProcess([], 0, '{"state":"ended"}', ""), "AGENDA-003")):
+            with self.subTest(code=code), patch("app_runtime.subprocess.run", return_value=reply), \
+                    patch.object(backend, "collect_status", return_value={}), \
+                    patch.object(backend, "resolve_port", return_value="COM9"), patch.object(backend, "send_frame") as send:
+                worker, results = self.worker()
+                worker.run()
+                self.assertEqual((results[0][0], worker.issue_code), ("waiting", code))
+                send.assert_not_called()
+                self.assertEqual(self.state.remaining(), 0)
 
     def test_missing_usb_does_not_start_cooldown(self):
         worker, results = self.worker()

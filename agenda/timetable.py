@@ -11,12 +11,17 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 
+if not getattr(sys, "frozen", False):
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
+from terminal_errors import tagged
+
+
 CAMPUS_TIME = timezone(timedelta(hours=8))
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 
 class ImportConflict(ValueError):
-    pass
+    code = "AGENDA-005"
 
 
 def database_path(directory=None):
@@ -137,7 +142,7 @@ class Timetable:
             if item.cancelled:
                 continue
             if previous and previous.date == item.date and previous.last >= item.first:
-                raise ValueError(f"{item.date} 的「{previous.course}」与「{item.course}」节次重叠")
+                raise tagged(ValueError(f"{item.date} 的「{previous.course}」与「{item.course}」节次重叠"), "AGENDA-004")
             previous = item
 
     def _slots(self, first, last):
@@ -189,11 +194,18 @@ class Timetable:
 
 
 def read_store(path):
-    if not path.is_file():
+    try:
+        path.stat()
+    except FileNotFoundError:
         return None
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as con:
         row = con.execute("SELECT document FROM timetable WHERE id=1").fetchone()
-    return Timetable(json.loads(row[0])) if row else None
+    if row is None:
+        return None
+    try:
+        return Timetable(json.loads(row[0]))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise tagged(ValueError(str(exc)), "STORE-004") from exc
 
 
 def _write(path, transform):
@@ -204,9 +216,15 @@ def _write(path, transform):
             con.execute("BEGIN IMMEDIATE")
             con.execute("CREATE TABLE IF NOT EXISTS timetable (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL)")
             row = con.execute("SELECT document FROM timetable WHERE id=1").fetchone()
-            old = json.loads(row[0]) if row else None
+            try:
+                old = json.loads(row[0]) if row else None
+            except (TypeError, ValueError) as exc:
+                raise tagged(ValueError(str(exc)), "STORE-004") from exc
             new = transform(old)
-            result = Timetable(new)
+            try:
+                result = Timetable(new)
+            except (ValueError, OverflowError) as exc:
+                raise tagged(ValueError(str(exc)), "AGENDA-004") from exc
             if old != new:
                 con.execute("INSERT OR REPLACE INTO timetable VALUES (1, ?)", (json.dumps(new, ensure_ascii=False),))
             return result
@@ -215,9 +233,11 @@ def _write(path, transform):
 
 
 def import_file(path, source, replace=False):
-    with Path(source).open(encoding="utf-8-sig") as stream:
-        document = json.load(stream)
-    document = Timetable(document).document
+    try:
+        with Path(source).open(encoding="utf-8-sig") as stream:
+            document = Timetable(json.load(stream)).document
+    except (ValueError, OverflowError) as exc:
+        raise tagged(ValueError(str(exc)), "AGENDA-004") from exc
 
     def select(old):
         if old is not None and old != document and not replace:
@@ -228,16 +248,21 @@ def import_file(path, source, replace=False):
 
 
 def change_lesson(path, uid, updates=None):
-    if not path.is_file():
-        raise ValueError("尚未导入课表")
+    try:
+        path.stat()
+    except FileNotFoundError as exc:
+        raise tagged(ValueError("尚未导入课表"), "AGENDA-007") from exc
 
     def update(old):
         if old is None:
-            raise ValueError("尚未导入课表")
-        table = Timetable(old)
+            raise tagged(ValueError("尚未导入课表"), "AGENDA-007")
+        try:
+            table = Timetable(old)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise tagged(ValueError(str(exc)), "STORE-004") from exc
         target = next((item for item in table.lessons if item.id == uid), None)
         if target is None:
-            raise ValueError(f"找不到课程场次（{uid}）")
+            raise tagged(ValueError(f"找不到课程场次（{uid}）"), "AGENDA-006")
         new = deepcopy(table.document)
         changes = new["changes"]
         if updates is None:

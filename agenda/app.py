@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 from personal import PHASE_LABELS, event_times, events_on, local_stamp, personal_summary, phase, read_events, write_event
 from timetable import (WEEKDAYS, ImportConflict, campus_now, change_lesson, database_path,
                        import_file, parse_date, read_store)
+from terminal_errors import code_for, notice
 
 
 COLORS = [
@@ -137,7 +138,7 @@ class LessonDialog(QDialog):
         try:
             change_lesson(self.path, self.lesson.id, updates)
         except (ValueError, OSError, sqlite3.Error) as exc:
-            QMessageBox.warning(self, "无法调整课程", str(exc))
+            QMessageBox.warning(self, "无法调整课程", notice(code_for(exc, "AGENDA-004"), exc))
             return
         self.accept()
 
@@ -225,7 +226,7 @@ class EventDialog(QDialog):
             if remove or values or self.item is None:
                 write_event(self.path, values, self.item["id"] if self.item else None, remove=remove)
         except (ValueError, OSError, sqlite3.Error) as exc:
-            QMessageBox.warning(self, "无法保存安排", str(exc))
+            QMessageBox.warning(self, "无法保存安排", notice(code_for(exc, "AGENDA-008"), exc))
             return
         self.accept()
 
@@ -371,13 +372,13 @@ class AgendaWindow(QMainWindow):
             self.read_error = ""
         except (ValueError, OSError, sqlite3.Error) as exc:
             new = None
-            self.read_error = str(exc)
+            self.read_error = notice(code_for(exc, "STORE-004"), exc)
         changed = ((new.document if new else None) != (self.table.document if self.table else None)
                    or previous_error != self.read_error)
         try:
             events, error = read_events(self.event_path), ""
         except (ValueError, OSError, sqlite3.Error) as exc:
-            events, error = self.events, str(exc)
+            events, error = self.events, notice(code_for(exc, "STORE-004"), exc)
         changed |= events != self.events or error != self.events_error
         self.events, self.events_error = events, error
         if new and not self.table:
@@ -688,7 +689,7 @@ class AgendaWindow(QMainWindow):
                     return
                 import_file(self.path, name, replace=True)
         except (ValueError, OSError, sqlite3.Error) as exc:
-            QMessageBox.warning(self, "导入失败", str(exc))
+            QMessageBox.warning(self, "导入失败", notice(code_for(exc, "AGENDA-004"), exc))
             return
         self.reload(force=True)
         if self.table:
@@ -716,6 +717,10 @@ if __name__ == "__main__":
     parser.add_argument("--data-dir")
     args = parser.parse_args()
     qt = application()
-    window = AgendaWindow(database_path(args.data_dir))
+    try:
+        window = AgendaWindow(database_path(args.data_dir))
+    except Exception as error:
+        QMessageBox.critical(None, "桌面终端无法打开", notice(code_for(error), error))
+        sys.exit(1)
     window.show()
     sys.exit(qt.exec())

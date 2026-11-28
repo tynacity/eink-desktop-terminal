@@ -5,7 +5,7 @@ $stage = Join-Path $root '.cache\agenda-build'
 $dist = Join-Path $stage 'dist'
 $icon = Join-Path $PSScriptRoot 'agenda.ico'
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
-$common = @('--noconfirm', '--onefile', '--distpath', $dist, '--workpath', (Join-Path $stage 'work'), '--specpath', $stage, '--icon', $icon)
+$common = @('--noconfirm', '--onefile', '--paths', $root, '--distpath', $dist, '--workpath', (Join-Path $stage 'work'), '--specpath', $stage, '--icon', $icon)
 & $python -m PyInstaller @common --console --name agendactl (Join-Path $PSScriptRoot 'agendactl.py')
 if ($LASTEXITCODE -ne 0) { throw 'Timetable CLI packaging failed.' }
 & $python -m PyInstaller @common --windowed --name DesktopAgenda --add-data "$icon;." (Join-Path $PSScriptRoot 'app.py')

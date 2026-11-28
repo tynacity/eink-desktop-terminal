@@ -16,6 +16,10 @@ import psutil
 import serial
 from serial.tools import list_ports
 
+if not getattr(sys, "frozen", False):
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
+from terminal_errors import code_for, notice, tagged
+
 WIDTH, HEIGHT = 648, 480
 FRAME_BYTES = WIDTH * HEIGHT // 8
 BAUDRATE = 460800
@@ -357,12 +361,12 @@ def resolve_port(requested):
     if requested.lower() != "auto":
         if any(port.device.lower() == requested.lower() for port in ports):
             return requested
-        raise serial.SerialException(f"{requested} is not connected.")
+        raise tagged(serial.SerialException(f"{requested} is not connected."), "USB-001")
     matches = [port.device for port in ports if (port.vid, port.pid) == (0x1A86, 0x7523)]
     if not matches:
-        raise serial.SerialException("No CH340 device connected; waiting for USB.")
+        raise tagged(serial.SerialException("No CH340 device connected; waiting for USB."), "USB-001")
     if len(matches) != 1:
-        raise ValueError("Multiple CH340 devices found; select one with --port COMx.")
+        raise tagged(ValueError("Multiple CH340 devices found; select one with --port COMx."), "USB-002")
     return matches[0]
 
 
@@ -370,15 +374,26 @@ def wait_for_line(device, expected, timeout, should_abort=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if should_abort and should_abort():
-            raise RuntimeError("System interrupted the transfer; display result is unconfirmed.")
+            raise tagged(RuntimeError("System interrupted the transfer; display result is unconfirmed."), "CTL-007")
         line = device.readline().decode("ascii", errors="replace").strip()
         if line:
             print(f"[ESP32] {line}", flush=True)
         if line.startswith(("ERR ", "[ERROR]")):
-            raise RuntimeError(f"Device rejected the frame: {line}")
+            parts = line.split()
+            if (len(parts) == 3 and parts[0] == "ERR" and expected.startswith(("DONE ", "SEND "))
+                    and parts[2].isdigit() and parts[2] != expected.split()[1]):
+                continue
+            code = {"HEADER": "EPD-004", "LENGTH": "EPD-005", "CRC": "EPD-006",
+                    "TIMEOUT": "EPD-007", "BASE": "EPD-008"}.get(parts[1] if len(parts) > 1 else "")
+            if parts[:2] == ["[ERROR]", "BUSY"]:
+                code = "EPD-009"
+            raise tagged(RuntimeError(f"Device rejected the frame: {line}"), code or "EPD-010")
         if line == expected:
             return
-    raise TimeoutError(f"No '{expected}' reply. Display result is unconfirmed.")
+        if expected.startswith("DONE ") and line.split()[:2] == expected.split()[:2]:
+            raise tagged(RuntimeError(f"Unexpected device checksum: {line}"), "FRAME-003")
+    code = "FRAME-001" if expected.startswith("DONE ") else "EPD-003"
+    raise tagged(TimeoutError(f"No '{expected}' reply."), code)
 
 
 def handshake(device):
@@ -392,9 +407,11 @@ def handshake(device):
         if line == READY:
             print(f"[ESP32] {line}", flush=True)
             return
+        if line.startswith("[ERROR] BUSY"):
+            raise tagged(RuntimeError(line), "EPD-009")
         if line.startswith("READY "):
-            raise RuntimeError(f"Incompatible firmware: {line}")
-    raise TimeoutError("No EINK1 handshake. Check the port, baud rate and receiver firmware.")
+            raise tagged(RuntimeError(f"Incompatible firmware: {line}"), "EPD-002")
+    raise tagged(TimeoutError("No EINK1 handshake. Check the port, baud rate and receiver firmware."), "EPD-001")
 
 
 def send_frame(port_name, payload, refresh="full", baudrate=BAUDRATE, on_payload_start=None,
@@ -425,17 +442,17 @@ def send_frame(port_name, payload, refresh="full", baudrate=BAUDRATE, on_payload
         payload_started = True
         for offset in range(0, len(payload), 1024):
             if should_abort and should_abort():
-                raise RuntimeError("System interrupted the transfer; display result is unconfirmed.")
+                raise tagged(RuntimeError("System interrupted the transfer; display result is unconfirmed."), "CTL-007")
             chunk = payload[offset:offset + 1024]
             if device.write(chunk) != len(chunk):
-                raise RuntimeError("Incomplete serial write; frame result is unconfirmed.")
+                raise tagged(RuntimeError("Incomplete serial write; frame result is unconfirmed."), "FRAME-002")
         wait_for_line(device, f"DONE {frame_id} {crc:08X}", 30, should_abort)
         elapsed = time.monotonic() - started
         print(f"Displayed {len(payload)} bytes, CRC32={crc:08X}, elapsed={elapsed:.2f}s.", flush=True)
         return elapsed
     except (OSError, RuntimeError) as error:
         if payload_started:
-            raise FrameUnconfirmedError(str(error)) from error
+            raise tagged(FrameUnconfirmedError(str(error)), getattr(error, "code", "FRAME-001")) from error
         raise
     finally:
         try:
@@ -498,7 +515,7 @@ def run_watch(args):
         except serial.SerialException as error:
             connection = None
             if str(error) != last_error:
-                watch_log(f"WAITING: {error}")
+                watch_log(f"WAITING: {notice(code_for(error, 'USB-003'), error)}")
                 last_error = str(error)
             wait_or_stop(RECONNECT_DELAY)
             continue
@@ -518,10 +535,10 @@ def run_watch(args):
             send_frame(port, payload, refresh=args.refresh, baudrate=args.baudrate)
         except FrameUnconfirmedError as error:
             next_send = time.monotonic() + args.interval
-            watch_log(f"UNCONFIRMED: {error} Waiting {args.interval}s before a new frame.")
+            watch_log(f"UNCONFIRMED: {notice(code_for(error, 'FRAME-001'), error)} Waiting {args.interval}s before a new frame.")
         except (serial.SerialException, TimeoutError) as error:
             if str(error) != last_error:
-                watch_log(f"WAITING: {error}")
+                watch_log(f"WAITING: {notice(code_for(error, 'USB-003'), error)}")
                 last_error = str(error)
             next_send = time.monotonic() + RECONNECT_DELAY
         else:
@@ -581,7 +598,7 @@ def main():
     except KeyboardInterrupt:
         print("\nStopped.", flush=True)
     except (OSError, ValueError, RuntimeError, serial.SerialException) as error:
-        parser.exit(1, f"Error: {error}\n")
+        parser.exit(1, notice(code_for(error), error) + "\n")
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ class Snapshot:
     thread: str = ""
     updated_at: str = ""
     detail: str = "等待 Codex 事件"
+    code: str = ""
 
 
 class Turn:
@@ -207,5 +208,5 @@ class CodexMonitor(QThread):
                     self.publish(max(choices, key=lambda s: (PRIORITY[s.state], s.updated_at),
                                      default=Snapshot(detail="本项目暂无任务事件")))
             except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, psutil.Error) as exc:
-                self.publish(Snapshot(detail=f"Codex 事件暂不可读 · {type(exc).__name__}"))
+                self.publish(Snapshot(detail=f"Codex 事件暂不可读 · {type(exc).__name__}", code="CTL-009"))
             self.closed.wait(0.5 if proc else 3)

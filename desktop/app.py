@@ -28,6 +28,7 @@ from einkctl import listen_for_controls, listen_for_pushes, listen_for_status, s
 from image_processing import image_frame, load_image
 from windows_integration import WindowsEvents, login_startup_enabled, set_login_startup
 import main as backend
+from terminal_errors import code_for, describe, notice
 
 
 STYLE = """
@@ -160,7 +161,7 @@ class MainWindow(QMainWindow):
             self.settings = Settings.load()
         except (OSError, ValueError, TypeError, AttributeError) as error:
             self.settings = Settings()
-            load_warning = f"设置读取失败，已使用默认设置：{error}"
+            load_warning = f"已使用默认设置。{notice(code_for(error, 'INPUT-003'), error)}"
         self.refresh_state = RefreshState()
         self.codex_monitor = None
         self.automatic = False
@@ -175,6 +176,7 @@ class MainWindow(QMainWindow):
         self.update_count = 0
         self.last_error = ""
         self.last_result = "idle"
+        self.last_issue = None
         self.preview_payload = None
         self.image_source = None
         self.image_payload = None
@@ -540,7 +542,7 @@ class MainWindow(QMainWindow):
         try:
             settings.validate()
         except ValueError as error:
-            self.notice.setText(str(error))
+            self.notice.setText(notice(code_for(error, "INPUT-003"), error))
             return
         self.launch_worker(False, settings_override=settings)
 
@@ -670,7 +672,7 @@ class MainWindow(QMainWindow):
             self.login_check.setChecked(login_startup_enabled())
         except (OSError, ValueError) as error:
             self.login_check.setEnabled(False)
-            self.log_message(f"无法读取登录自启设置：{error}")
+            self.log_message(f"无法读取登录自启设置 · {notice(code_for(error, 'STORE-005'), error)}")
         self.style_combo.setCurrentIndex(self.style_combo.findData(settings.dashboard_style))
         self.font_size_input.setValue(settings.dashboard_font_size)
         self.dark_header_check.setChecked(settings.dark_header)
@@ -693,7 +695,7 @@ class MainWindow(QMainWindow):
             for port in backend.list_ports.comports():
                 self.port_combo.addItem(f"{port.device} · {port.description}", port.device)
         except OSError as error:
-            self.log_message(f"串口检测失败：{error}")
+            self.log_message(f"串口检测失败 · {notice(code_for(error, 'USB-003'), error)}")
         if self.port_combo.findData(selected) < 0:
             self.port_combo.addItem(f"{selected} · 未连接", selected)
         self.port_combo.setCurrentIndex(self.port_combo.findData(selected))
@@ -704,10 +706,10 @@ class MainWindow(QMainWindow):
             port = backend.resolve_port(self.settings.port)
         except backend.serial.SerialException:
             self.connection.setText("未检测到设备")
-            self.connection_detail.setText("连接 USB 后会自动识别")
+            self.connection_detail.setText(notice("USB-001"))
         except (ValueError, OSError) as error:
             self.connection.setText("需要选择串口")
-            self.connection_detail.setText(str(error))
+            self.connection_detail.setText(notice(code_for(error, "USB-003"), error))
         else:
             self.connection.setText(f"USB 已连接 · {port}")
             self.connection_detail.setText("传图时核对固件和完成回执")
@@ -729,7 +731,7 @@ class MainWindow(QMainWindow):
                 source.save(temporary, format="PNG")
                 temporary.replace(managed)
         except Exception as error:
-            self.notice.setText(f"图片未导入：{error}")
+            self.notice.setText(f"图片未导入 · {notice(code_for(error, 'INPUT-002'), error)}")
             return False
         self.image_source = source
         self.image_source_path = str(managed)
@@ -753,7 +755,7 @@ class MainWindow(QMainWindow):
         try:
             self.recent_uploads = recent_uploads(DATA_DIR)
         except (OSError, ValueError) as error:
-            self.log_message(f"最近上传记录未恢复：{error}")
+            self.log_message(f"最近上传记录未恢复 · {notice(code_for(error, 'STORE-004'), error)}")
         self.refresh_recent_uploads()
 
     def refresh_recent_uploads(self):
@@ -788,7 +790,7 @@ class MainWindow(QMainWindow):
         try:
             write_json(DATA_DIR / "image-edit.json", {"source": self.image_source_path, "options": self.image_options()})
         except OSError as error:
-            self.notice.setText(f"预览可用，但图片编辑状态未保存：{error}")
+            self.notice.setText(f"预览可用，但图片编辑状态未保存 · {notice(code_for(error, 'STORE-005'), error)}")
 
     def restore_image_editor(self):
         self.restoring_editor = True
@@ -812,7 +814,7 @@ class MainWindow(QMainWindow):
             elif self.settings.image:
                 self.import_image(self.settings.image)
         except (OSError, ValueError, KeyError, TypeError) as error:
-            self.notice.setText(f"图片编辑状态未恢复：{error}。可重新导入原图。")
+            self.notice.setText(f"图片编辑状态未恢复 · {notice(code_for(error, 'STORE-004'), error)}。可重新导入原图。")
         finally:
             self.restoring_editor = False
             self.schedule_image_preview()
@@ -860,7 +862,7 @@ class MainWindow(QMainWindow):
             try:
                 backend.save_preview(self.image_payload, Path(path))
             except OSError as error:
-                self.notice.setText(f"图片未导出：{error}")
+                self.notice.setText(f"图片未导出 · {notice(code_for(error, 'STORE-005'), error)}")
 
     def upload_image(self):
         if (self.image_payload is None or self.worker is not None or self.quitting or self.external_stop_pending
@@ -876,11 +878,15 @@ class MainWindow(QMainWindow):
         result = status_snapshot(self.settings, self.refresh_state, "panel", busy=self.cli_busy(),
                                  owns_transport=self.transport_lock is not None)
         result.update(self.schedule_status())
+        if self.last_issue:
+            result["last_issue"] = self.last_issue
         if self.codex_monitor is not None:
             snap = self.codex_monitor.latest
             result["codex"] = {"state": snap.state, "thread_id": snap.thread or None,
                                "updated_at": snap.updated_at or None, "source": snap.detail,
                                "project": str(self.codex_monitor.project)}
+            if snap.code:
+                result["codex"]["warning"] = describe(snap.code)
         return result
 
     def schedule_status(self):
@@ -904,14 +910,14 @@ class MainWindow(QMainWindow):
                     self.login_check.setChecked(enabled)
                 reply({"status": "ok", "enabled": enabled})
             except (OSError, ValueError) as error:
-                reply({"status": "not_sent", "message": str(error)})
+                reply({"status": "not_sent", "message": str(error), "code": code_for(error, "STORE-005")})
             return
         if cmd == "quit":
             reply({"status": "accepted", "action": cmd})
             QTimer.singleShot(0, self.quit_app)
             return
         if self.quitting or self.system_pauses:
-            reply({"status": "busy", "message": "Controller is exiting or suspended."})
+            reply({"status": "busy", "code": "CTL-007", "message": "Controller is exiting or suspended."})
             return
         if cmd == "pause":
             self.stop_updates()
@@ -1002,10 +1008,10 @@ class MainWindow(QMainWindow):
             updated = edited_settings(self.settings, request)
             updated.save()
         except (ValueError, TypeError, KeyError, AttributeError) as error:
-            reply({"status": "invalid_request", "message": str(error)})
+            reply({"status": "invalid_request", "code": "INPUT-003" if request["command"] == "settings" else "INPUT-001", "message": str(error)})
             return
         except OSError as error:
-            reply({"status": "not_sent", "message": str(error)})
+            reply({"status": "not_sent", "message": str(error), "code": code_for(error, "STORE-005")})
             return
         self.settings = updated
         login_draft = self.login_check.isChecked()
@@ -1017,12 +1023,13 @@ class MainWindow(QMainWindow):
     def show_codex(self, snap):
         state = backend.CODEX_LABELS[snap.state]
         project = self.codex_monitor.project.name
-        detail = f" · {snap.detail}" if snap.detail != "本机 Codex 会话" else ""
+        source = notice(snap.code, snap.detail) if snap.code else snap.detail
+        detail = f" · {source}" if snap.detail != "本机 Codex 会话" else ""
         self.codex_label.setText(f"Codex · {state}　{project}{detail}")
         self.codex_label.setToolTip(f"{snap.detail}\n{snap.updated_at}\n{snap.thread}")
-        if self.codex_label.property("previous_state") != snap.state:
-            self.log_message(f"Codex · {state} · {snap.detail}")
-        self.codex_label.setProperty("previous_state", snap.state)
+        if self.codex_label.property("previous_state") != (snap.state, snap.code):
+            self.log_message(f"Codex · {state} · {source}")
+        self.codex_label.setProperty("previous_state", (snap.state, snap.code))
         self.refresh_controls()
 
     def follow_codex(self):
@@ -1056,9 +1063,9 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as error:
             if not self.automatic and not self.pending_kind:
                 self.release_transport()
-            self.notice.setText(f"图片未上传：{error}")
+            self.notice.setText(f"图片未上传 · {notice(code_for(error, 'STORE-005'), error)}")
             if reply:
-                reply({"status": "not_sent", "message": str(error)})
+                reply({"status": "not_sent", "message": str(error), "code": code_for(error, "STORE-005")})
             return "not_sent"
         self.settings = settings
         self.automatic = False
@@ -1084,7 +1091,7 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as error:
             if self.worker is None and not self.pending_kind:
                 self.release_transport()
-            self.notice.setText(f"无法切回状态页：{error}")
+            self.notice.setText(f"无法切回状态页 · {notice(code_for(error, 'STORE-005'), error)}")
             return "not_sent"
         self.settings = settings
         self.automatic = settings.image_resume_updates
@@ -1119,12 +1126,12 @@ class MainWindow(QMainWindow):
                 try:
                     set_login_startup(self.login_check.isChecked())
                 except (OSError, ValueError) as error:
-                    self.notice.setText(f"画面设置已保存，登录自启未更改：{error}")
+                    self.notice.setText(f"画面设置已保存，登录自启未更改 · {notice(code_for(error, 'STORE-005'), error)}")
                     self.settings = settings
                     self.update_summary()
                     return
         except (OSError, ValueError, TypeError) as error:
-            QMessageBox.warning(self, "设置未保存", str(error))
+            QMessageBox.warning(self, "设置未保存", notice(code_for(error, "INPUT-003"), error))
             return
         self.settings = settings
         self.update_summary()
@@ -1151,7 +1158,7 @@ class MainWindow(QMainWindow):
             with LOG_FILE.open("a", encoding="utf-8") as stream:
                 stream.write(f"{datetime.now().strftime('%Y-%m-%d')} {line}\n")
         except OSError:
-            self.notice.setText("日志无法写入，请检查 output 文件夹的写入权限。")
+            self.notice.setText(notice("STORE-005", "日志无法写入，请检查 output 文件夹。"))
 
     def acquire_transport(self):
         if self.transport_lock is not None:
@@ -1162,8 +1169,8 @@ class MainWindow(QMainWindow):
             return True
         except OSError as error:
             self.release_transport()
-            self.log_message(f"串口任务未启动：{error}")
-            self.notice.setText("另一个程序正在更新屏幕。可在「运行日志」中停止旧后台后重试。")
+            self.log_message(f"串口任务未启动 · {notice(code_for(error, 'CTL-001'), error)}")
+            self.notice.setText(notice("CTL-001", "另一个程序正在更新屏幕。可在「运行日志」中停止旧后台后重试。"))
             return False
 
     def release_transport(self):
@@ -1229,7 +1236,7 @@ class MainWindow(QMainWindow):
             self.refresh_state.hold(max(self.refresh_state.remaining(), self.settings.interval + 35))
         except OSError as error:
             self.resume_automatic = False
-            self.log_message(f"系统暂停时无法保存刷新等待，自动恢复已取消：{error}")
+            self.log_message(f"系统暂停时无法保存刷新等待，自动恢复已取消 · {notice(code_for(error, 'STORE-005'), error)}")
         self.notice.setText("系统即将休眠或退出会话。已停止调度，未完成的传输不会标记为成功。")
         self.image_status.setText("系统暂停已取消待上传请求；恢复后可重新预览并上传。")
         self.log_message("收到系统暂停通知，取消待上传请求并保存刷新等待。")
@@ -1245,7 +1252,7 @@ class MainWindow(QMainWindow):
             self.refresh_state.hold(max(self.refresh_state.remaining(), self.settings.interval))
         except OSError as error:
             self.resume_automatic = False
-            self.log_message(f"恢复后的等待记录无法保存，保持暂停：{error}")
+            self.log_message(f"恢复后的等待记录无法保存，保持暂停 · {notice(code_for(error, 'STORE-005'), error)}")
         self.automatic = (self.resume_automatic and self.settings.content == "status"
                           and self.acquire_transport())
         self.resume_automatic = False
@@ -1295,10 +1302,7 @@ class MainWindow(QMainWindow):
             if kind == "preview":
                 reply(self.preview_result(self.worker.payload))
             else:
-                reply({"status": "not_sent", "message": message})
-        if self.push_reply is not None:
-            reply, self.push_reply = self.push_reply, None
-            reply(worker_reply(kind, message, elapsed, self.worker.payload))
+                reply({"status": "not_sent", "message": message, "code": self.worker.issue_code or "CTL-008"})
         if kind == "confirmed":
             self.update_count += 1
             self.preview_tag.setText("设备已确认")
@@ -1308,7 +1312,8 @@ class MainWindow(QMainWindow):
                 try:
                     self.remember_uploaded_image(self.worker.payload)
                 except OSError as error:
-                    message += f"；已完成上传，但最近图片缓存未完整保存：{error}"
+                    self.worker.issue_code = "STORE-007"
+                    message += " · " + notice(self.worker.issue_code, error)
                 if self.image_payload == self.worker.payload:
                     self.image_status.setText("设备已确认本图 · 648 × 480 · 黑白 · 屏幕保留此画面")
                 else:
@@ -1316,9 +1321,16 @@ class MainWindow(QMainWindow):
             elif not self.pending_kind:
                 self.image_status.setText("电脑状态页已恢复；图片预览保留，可随时重新上传。")
         elif kind == "waiting":
-            self.retry_at = time.monotonic() + backend.RECONNECT_DELAY
+            self.retry_at = time.monotonic() + self.worker.retry_delay
         elif kind == "error":
             self.automatic = False
+        if self.worker.issue_code:
+            self.last_issue = {**describe(self.worker.issue_code), "message": message, "result": kind}
+        elif kind == "confirmed":
+            self.last_issue = None
+        if self.push_reply is not None:
+            reply, self.push_reply = self.push_reply, None
+            reply(worker_reply(kind, message, elapsed, self.worker.payload, self.worker.issue_code))
         if message != self.last_error:
             self.log_message(message)
         if kind in ("waiting", "error", "unconfirmed"):
@@ -1330,7 +1342,7 @@ class MainWindow(QMainWindow):
     @staticmethod
     def preview_result(frame):
         if frame is None:
-            return {"status": "not_sent", "message": "No image is loaded in the editor."}
+            return {"status": "not_sent", "code": "INPUT-002", "message": "No image is loaded in the editor."}
         return {"status": "preview", "frame": base64.b64encode(frame).decode("ascii"),
                 "crc32": f"{zlib.crc32(frame):08X}"}
 
@@ -1369,10 +1381,10 @@ class MainWindow(QMainWindow):
                 target = "自定义图片" if self.pending_kind == "image" else "电脑状态页"
                 self.activity.setText(f"等待上传{target}")
             elif self.automatic:
-                self.activity.setText("等待下次更新" if remaining else "等待设备连接")
+                self.activity.setText("等待重试" if self.last_result == "waiting" and not remaining else "等待下次更新")
             else:
                 self.activity.setText({"error": "发生错误 · 已暂停", "unconfirmed": "结果未确认 · 已暂停",
-                                       "waiting": "未连接设备 · 已暂停"}.get(self.last_result, "更新已暂停"))
+                                       "waiting": "本次未刷新 · 已暂停"}.get(self.last_result, "更新已暂停"))
         self.countdown.setText(f"下次可刷新：{remaining} 秒后" if remaining else "等待间隔已结束，可刷新")
         stamp = self.refresh_state.last_confirmed
         self.confirmed_label.setText(f"{stamp}\n耗时 {self.refresh_state.last_elapsed:.2f} 秒 · 本次已更新 {self.update_count} 次" if stamp else "尚无控制台刷新记录")
@@ -1436,14 +1448,14 @@ class MainWindow(QMainWindow):
                 try:
                     backend.STOP_FILE.touch()
                 except OSError as error:
-                    self.notice.setText(f"无法请求旧后台停止：{error}")
+                    self.notice.setText(f"无法请求旧后台停止 · {notice(code_for(error, 'STORE-005'), error)}")
                     return False
                 self.external_stop_pending = True
                 self.notice.setText("已请求旧后台停止；等待当前传输结束后接管，并保留完整刷新间隔。")
                 self.log_message("请求旧后台停止，等待串口任务锁释放。")
                 self.refresh_controls()
             except OSError as error:
-                self.notice.setText(str(error))
+                self.notice.setText(notice(code_for(error, "STORE-005"), error))
                 return False
 
     def check_external_stop(self):
@@ -1454,7 +1466,7 @@ class MainWindow(QMainWindow):
         except BlockingIOError:
             return
         except OSError as error:
-            self.notice.setText(f"旧后台交接失败：{error}")
+            self.notice.setText(f"旧后台交接失败 · {notice(code_for(error, 'CTL-004'), error)}")
             self.log_message(self.notice.text())
         else:
             self.notice.setText(f"旧后台已停止。等待 {self.settings.interval} 秒后可由控制台刷新。")
@@ -1470,7 +1482,7 @@ class MainWindow(QMainWindow):
                 backend.save_preview(self.preview_payload, Path(path))
                 self.notice.setText(f"预览已导出：{path}")
             except OSError as error:
-                QMessageBox.warning(self, "导出失败", str(error))
+                QMessageBox.warning(self, "导出失败", notice(code_for(error, "STORE-005"), error))
 
     def open_data_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(DATA_DIR)))
@@ -1564,7 +1576,7 @@ def main():
         listen_for_status(window, DATA_DIR, window.cli_status)
         listen_for_controls(window, DATA_DIR, window.control_from_cli)
     except OSError as error:
-        window.log_message(f"CLI 接口未全部启动：{error}")
+        window.log_message(f"CLI 接口未全部启动 · {notice(code_for(error, 'CTL-004'), error)}")
     windows_events = WindowsEvents(window)
     app.installNativeEventFilter(windows_events)
 
@@ -1592,8 +1604,12 @@ def main():
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except Exception:
+    except Exception as error:
         import traceback
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        (DATA_DIR / "startup-error.log").write_text(traceback.format_exc(), encoding="utf-8")
-        raise
+        detail = notice(code_for(error), error)
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            (DATA_DIR / "startup-error.log").write_text(detail + "\n" + traceback.format_exc(), encoding="utf-8")
+        except OSError:
+            pass
+        raise RuntimeError(detail) from error

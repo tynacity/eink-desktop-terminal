@@ -102,6 +102,40 @@ class DesktopControlTests(unittest.TestCase):
         self.assertEqual(self.sender.call_count, 1)
         self.assertGreaterEqual(self.state.remaining(), 179)
 
+    def test_timetable_timeout_keeps_confirmed_frame_until_automatic_retry(self):
+        self.window.settings.dashboard_style = "timetable"
+        lesson = {"date": "2026-11-30", "course": "版画入门", "room": "纸艺室",
+                  "start": "09:15", "end": "11:00"}
+        first = {"state": "free", "next": lesson}
+        updated = {"state": "free", "next": {**lesson, "room": "陶艺室"}}
+        with patch("app_runtime.load_timetable", side_effect=[
+                first, subprocess.TimeoutExpired("agendactl", 12), updated]):
+            self.window.start_updates()
+            self.pump_until(lambda: self.window.worker is None)
+            previous = backend.OUTPUT.read_bytes()
+            confirmed_crc = self.state.last_crc32
+
+            self.state.deadline = time.monotonic()
+            self.window.tick()
+            self.pump_until(lambda: self.window.worker is None)
+            self.assertEqual(self.sender.call_count, 1)
+            self.assertEqual(backend.OUTPUT.read_bytes(), previous)
+            self.assertEqual(self.state.last_crc32, confirmed_crc)
+            self.assertEqual(self.state.remaining(), 0)
+            self.assertIn("超时", self.window.notice.text())
+            self.assertEqual(self.window.cli_status()["last_issue"]["code"], "AGENDA-001")
+            self.assertTrue(self.window.automatic)
+            self.window.tick()
+            self.assertIsNone(self.window.worker)
+
+            self.window.retry_at = time.monotonic()
+            self.window.tick()
+            self.pump_until(lambda: self.window.worker is None)
+            self.assertEqual(self.sender.call_count, 2)
+            self.assertNotEqual(self.state.last_crc32, confirmed_crc)
+            self.assertNotIn("last_issue", self.window.cli_status())
+            self.assertGreater(self.state.remaining(), 0)
+
     def test_external_watcher_prevents_gui_sending(self):
         with backend.acquire_watch_lock():
             self.window.start_updates()
@@ -204,7 +238,8 @@ class DesktopControlTests(unittest.TestCase):
         self.assertEqual(confirmed["status"], "confirmed")
         with Image.open(backend.OUTPUT) as frame:
             self.assertEqual(confirmed["crc32"], f"{zlib.crc32(frame.tobytes()):08X}")
-        self.assertEqual(run("refresh", code=3)["status"], "cooldown")
+        cooling = run("refresh", code=3)
+        self.assertEqual((cooling["status"], cooling["code"]), ("cooldown", "CTL-002"))
         self.assertTrue(run("follow")["automatic"])
         self.assertFalse(run("pause")["automatic"])
         queued = run("push", str(self.image), "--queue")

@@ -97,6 +97,24 @@ class PushTests(unittest.TestCase):
             self.assertEqual(self.invoke("status")[1]["status"], "port_required")
         self.serial.assert_not_called()
 
+    def test_firmware_rejections_expose_the_wire_cause_and_delivery_boundary(self):
+        for line, expected in (("ERR HEADER", "EPD-004"), ("ERR LENGTH 7", "EPD-005"),
+                               ("ERR BASE 7", "EPD-008"), ("ERR CRC 7", "EPD-006"),
+                               ("ERR TIMEOUT 7", "EPD-007"), ("[ERROR] BUSY stayed low", "EPD-009"),
+                               ("ERR NEW", "EPD-010")):
+            with self.subTest(line=line), patch.object(backend.secrets, "randbits", return_value=7):
+                RefreshState(self.state_path).hold(0)
+                after_send = expected in ("EPD-006", "EPD-007", "EPD-009")
+                lines = [backend.READY, backend.CAPABILITIES]
+                if after_send:
+                    lines.append("SEND 7")
+                self.device.write.side_effect = len
+                self.device.readline.side_effect = [(s + "\n").encode() for s in [*lines, line]]
+                exit_code, result = self.push()
+                self.assertEqual((exit_code, result["status"], result["code"]),
+                                 (5 if after_send else 4, "unconfirmed" if after_send else "not_sent", expected))
+                self.assertEqual(RefreshState(self.state_path).remaining() > 0, after_send)
+
     def test_status_preserves_legacy_and_corrupt_records(self):
         legacy = '{"until": 0, "last_confirmed": "2026-11-26 19:05:59"}'
         self.state_path.write_text(legacy)
@@ -116,6 +134,7 @@ class PushTests(unittest.TestCase):
         denied = einkctl.QLocalSocket.LocalSocketError.SocketAccessError
         with patch.object(einkctl.QLocalSocket, "error", return_value=denied), patch("einkctl.time.sleep") as wait:
             code, result = self.invoke("status")
+            self.assertEqual(result["code"], "CTL-003")
             self.assertEqual((code, result["status"], result["reason"]), (4, "unknown", "ipc_access_denied"))
             code, result = self.invoke("push", str(self.path), "--wait", "185")
             self.assertEqual((code, result["status"], result["reason"]), (4, "not_sent", "ipc_access_denied"))
@@ -166,6 +185,7 @@ class PushTests(unittest.TestCase):
                 self.receiver(ack)
                 code, result = self.push()
                 self.assertEqual((code, result["status"]), (5, "unconfirmed"))
+                self.assertEqual(result["code"], "FRAME-003" if ack == "wrong_crc" else "FRAME-001")
                 self.assertFalse(self.confirmed.exists())
                 self.assertGreater(RefreshState(self.state_path).remaining(), 0)
                 self.assertEqual(self.invoke("status")[1]["last_crc32"], "12345678")
@@ -238,6 +258,8 @@ class PushTests(unittest.TestCase):
             code, result = self.push()
         self.assertEqual((code, result["status"]), (0, "confirmed"))
         self.assertIn("read only", result["message"])
+        self.assertEqual(result["warning"]["code"], "STORE-007")
+        self.assertNotIn("code", result)
         self.assertGreater(RefreshState(self.state_path).remaining(), 0)
 
 

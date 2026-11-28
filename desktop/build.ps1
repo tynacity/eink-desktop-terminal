@@ -8,9 +8,9 @@ $avatars = foreach ($state in 'idle','working','confirm') {
     '--add-data'
     (Join-Path $PSScriptRoot "avatars\$state.png") + ';avatars'
 }
-& $pythonExe -m PyInstaller --noconfirm --clean --onefile --windowed --name EInkTerminal @avatars --icon (Join-Path $PSScriptRoot 'app.ico') --distpath $distDir --workpath (Join-Path $buildDir 'work') --specpath $buildDir (Join-Path $PSScriptRoot 'app.py')
+& $pythonExe -m PyInstaller --noconfirm --clean --paths $projectDir --onefile --windowed --name EInkTerminal @avatars --icon (Join-Path $PSScriptRoot 'app.ico') --distpath $distDir --workpath (Join-Path $buildDir 'work') --specpath $buildDir (Join-Path $PSScriptRoot 'app.py')
 if ($LASTEXITCODE -ne 0) { throw 'Desktop packaging failed.' }
-& $pythonExe -m PyInstaller --noconfirm --clean --onefile --console --name einkctl --icon (Join-Path $PSScriptRoot 'app.ico') --distpath $distDir --workpath (Join-Path $buildDir 'work') --specpath $buildDir (Join-Path $PSScriptRoot 'einkctl.py')
+& $pythonExe -m PyInstaller --noconfirm --clean --paths $projectDir --onefile --console --name einkctl --icon (Join-Path $PSScriptRoot 'app.ico') --distpath $distDir --workpath (Join-Path $buildDir 'work') --specpath $buildDir (Join-Path $PSScriptRoot 'einkctl.py')
 if ($LASTEXITCODE -ne 0) { throw 'CLI packaging failed.' }
 foreach ($name in 'EInkTerminal.exe', 'einkctl.exe') {
     Copy-Item -LiteralPath (Join-Path $distDir $name) -Destination (Join-Path $PSScriptRoot $name) -Force

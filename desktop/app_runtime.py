@@ -20,6 +20,7 @@ from PySide6.QtCore import QThread, Signal
 
 import main as backend
 from control_commands import OPTIONS
+from terminal_errors import CATALOG, code_for, notice, tagged
 
 DATA_DIR = backend.OUTPUT.parent
 SETTINGS_FILE = DATA_DIR / "settings.json"
@@ -122,10 +123,13 @@ class Settings:
     def load(cls, path=SETTINGS_FILE):
         if not path.exists():
             return cls()
-        value = json.loads(path.read_text(encoding="utf-8"))
-        names = {field.name for field in fields(cls)}
-        settings = cls(**{key: item for key, item in value.items() if key in names})
-        settings.validate()
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+            names = {field.name for field in fields(cls)}
+            settings = cls(**{key: item for key, item in value.items() if key in names})
+            settings.validate()
+        except (ValueError, TypeError, AttributeError) as error:
+            raise tagged(ValueError(str(error)), "INPUT-003") from error
         return settings
 
     def save(self, path=SETTINGS_FILE):
@@ -162,7 +166,7 @@ class RefreshState:
             pass
         except (OSError, ValueError, KeyError, TypeError):
             self.deadline = time.monotonic() + backend.MIN_UPDATE_INTERVAL
-            self.warning = "上次刷新记录无法读取，先等待 180 秒再传图。"
+            self.warning = notice("STORE-006", "先等待 180 秒再传图。")
 
     def remaining(self):
         return max(0, math.ceil(self.deadline - time.monotonic()))
@@ -207,7 +211,14 @@ def load_timetable(captured_at):
                             capture_output=True, encoding="utf-8", timeout=12,
                             creationflags=subprocess.CREATE_NO_WINDOW)
     if result.returncode:
-        raise ValueError(result.stderr.strip() or f"课表 CLI 退出码 {result.returncode}")
+        detail = result.stderr.strip()
+        try:
+            report = json.loads(detail)
+        except ValueError:
+            report = None
+        if isinstance(report, dict) and isinstance(report.get("code"), str) and report["code"] in CATALOG:
+            raise tagged(ValueError(report.get("message") or report.get("error")), report["code"])
+        raise tagged(ValueError(detail[:500] or f"课表 CLI 退出码 {result.returncode}"), "AGENDA-003")
     record = json.loads(result.stdout)
     if not isinstance(record, dict) or record.get("state") not in (
             "not_configured", "unrecorded", "in_class", "break", "free", "ended"):
@@ -229,6 +240,8 @@ class FrameWorker(QThread):
         self.payload = payload
         self.codex_monitor = None
         self.rendered_codex = None
+        self.issue_code = None
+        self.retry_delay = backend.RECONNECT_DELAY
         self.system_interrupted = threading.Event()
 
     def begin_payload(self):
@@ -242,6 +255,10 @@ class FrameWorker(QThread):
             self.system_interrupted.set()
             self.requestInterruption()
 
+    def fail(self, kind, code, detail):
+        self.issue_code = code
+        self.result.emit(kind, notice(code, detail), 0)
+
     def run(self):
         settings = self.settings
         try:
@@ -251,12 +268,16 @@ class FrameWorker(QThread):
                 status = None
                 if self.payload is not None:
                     if len(self.payload) != backend.FRAME_BYTES:
-                        raise ValueError("图片数据长度不正确，请重新生成预览。")
+                        raise tagged(ValueError("图片数据长度不正确，请重新生成预览。"), "INPUT-002")
                 elif settings.content == "image":
                     if not settings.image:
-                        raise ValueError("请先在「图片」页面导入图片并确认预览。")
-                    with Image.open(settings.image) as image:
-                        self.payload = backend.encode_image(image)
+                        raise tagged(ValueError("请先在「图片」页面导入图片并确认预览。"), "INPUT-002")
+                    try:
+                        with Image.open(settings.image) as image:
+                            self.payload = backend.encode_image(image)
+                    except (ValueError, OSError, Image.DecompressionBombError) as error:
+                        self.fail("error", "INPUT-002", error)
+                        return
                 else:
                     status = backend.collect_status()
                     captured_at = datetime.now(timezone(timedelta(hours=8)))
@@ -264,18 +285,33 @@ class FrameWorker(QThread):
                     if settings.dashboard_style == "timetable":
                         try:
                             timetable = load_timetable(captured_at)
+                        except subprocess.TimeoutExpired as error:
+                            self.fail("waiting", "AGENDA-001", error)
+                            return
                         except (OSError, ValueError, subprocess.SubprocessError) as error:
-                            self.log.emit(f"课表读取失败：{error}")
+                            code = ("AGENDA-002" if isinstance(error, FileNotFoundError)
+                                    else code_for(error, "AGENDA-003"))
+                            if code != "STORE-003":
+                                self.retry_delay = settings.interval
+                            self.fail("waiting", code, error)
+                            return
                     if self.codex_monitor is not None:
                         self.rendered_codex = self.codex_monitor.latest.state
-                    image = backend.render_dashboard(
-                        status, captured_at, settings.interval,
-                        settings.title or "桌面墨水屏终端", settings.subtitle, settings.note,
-                        style=settings.dashboard_style, font_size=settings.dashboard_font_size,
-                        dark_header=settings.dark_header, border=settings.dashboard_border,
-                        show_metrics=settings.show_metrics, todos=settings.todos, codex_state=self.rendered_codex,
-                        timetable=timetable,
-                    )
+                    try:
+                        image = backend.render_dashboard(
+                            status, captured_at, settings.interval,
+                            settings.title or "桌面墨水屏终端", settings.subtitle, settings.note,
+                            style=settings.dashboard_style, font_size=settings.dashboard_font_size,
+                            dark_header=settings.dark_header, border=settings.dashboard_border,
+                            show_metrics=settings.show_metrics, todos=settings.todos, codex_state=self.rendered_codex,
+                            timetable=timetable,
+                        )
+                    except (KeyError, ValueError, IndexError, TypeError, AttributeError) as error:
+                        if timetable is None:
+                            raise
+                        self.retry_delay = settings.interval
+                        self.fail("waiting", "AGENDA-003", error)
+                        return
                     self.payload = backend.encode_image(image)
                 backend.save_preview(self.payload, DRAFT_FILE)
                 self.prepared.emit(self.payload, status)
@@ -296,15 +332,20 @@ class FrameWorker(QThread):
                                                 crc32=f"{zlib.crc32(self.payload):08X}", codex_state=self.rendered_codex)
                         backend.save_preview(self.payload, backend.OUTPUT)
                     except OSError as error:
-                        message += f"；设备已确认，但本地刷新记录未完整保存：{error}"
+                        self.issue_code = "STORE-007"
+                        message += " · " + notice(self.issue_code, error)
                 self.result.emit("confirmed", message, elapsed)
         except backend.FrameUnconfirmedError as error:
             try:
                 self.refresh_state.hold(settings.interval)
             except OSError as storage_error:
-                self.log.emit(f"刷新等待记录写入失败：{storage_error}")
-            self.result.emit("unconfirmed", f"画面结果未确认，等待完整间隔后重试：{error}", 0)
+                self.log.emit(notice(code_for(storage_error, "STORE-005"), storage_error))
+            self.fail("unconfirmed", code_for(error, "FRAME-001"), f"画面结果未确认，等待完整刷新间隔。{error}")
         except (backend.serial.SerialException, TimeoutError) as error:
-            self.result.emit("waiting", f"等待设备：{error}", 0)
+            self.fail("waiting", code_for(error, "USB-003"), error)
         except Exception as error:
-            self.result.emit("suspended" if self.system_interrupted.is_set() else "error", str(error), 0)
+            if self.system_interrupted.is_set():
+                self.fail("suspended", "CTL-007", error)
+            else:
+                default = "STORE-005" if isinstance(error, OSError) else "SYS-001"
+                self.fail("error", code_for(error, default), error)

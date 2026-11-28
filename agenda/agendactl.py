@@ -1,12 +1,11 @@
-import argparse
 import json
-import sqlite3
 import sys
 from datetime import datetime, timedelta
 
 from personal import events_on, personal_summary, read_events, write_event
 from timetable import (WEEKDAYS, campus_now, change_lesson, database_path, day_record,
                        import_file, parse_date, read_store, screen_record)
+from terminal_errors import JsonParser, catalog_result, code_for, describe, tagged
 
 
 def add_event_commands(commands):
@@ -47,9 +46,10 @@ def event_command(args, path):
 
 
 def run():
-    parser = argparse.ArgumentParser(description="桌面终端 · 课程与日程，结果为 UTF-8 JSON")
+    parser = JsonParser(description="桌面终端 · 课程与日程，结果为 UTF-8 JSON")
     parser.add_argument("--data-dir", help="指定本地数据目录")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("errors", help="查询错误码").add_argument("code", nargs="?")
     commands.add_parser("info", help="查看数据位置、教学周范围与节次")
     for cmd, desc in (("day", "查询一天的课程，默认今天"), ("week", "查询指定日期所在的教学周")):
         sub = commands.add_parser(cmd, help=desc)
@@ -69,10 +69,17 @@ def run():
         commands.add_parser(cmd, help=desc).add_argument("id")
     add_event_commands(commands)
     args = parser.parse_args()
+    if args.command == "errors":
+        return catalog_result(args.code)
     path = database_path(args.data_dir)
     event_path = path.with_name("events.sqlite3")
     if args.command == "event":
-        return event_command(args, event_path)
+        try:
+            return event_command(args, event_path)
+        except ValueError as exc:
+            if getattr(exc, "code", None):
+                raise
+            raise tagged(ValueError(str(exc)), "AGENDA-008") from exc
     if args.command == "import":
         table = import_file(path, args.file, args.replace)
     elif args.command in ("move", "cancel", "reset"):
@@ -123,6 +130,9 @@ if __name__ == "__main__":
     sys.stderr.reconfigure(encoding="utf-8")
     try:
         print(json.dumps(run(), ensure_ascii=False, indent=2))
-    except (ValueError, OSError, sqlite3.Error) as error:
-        print(json.dumps({"error": str(error)}, ensure_ascii=False), file=sys.stderr)
+    except Exception as error:
+        default = "INPUT-001" if isinstance(error, (ValueError, OverflowError)) else (
+            "STORE-005" if isinstance(error, OSError) else "SYS-001")
+        print(json.dumps({"error": str(error), "status": "error", "message": str(error),
+                          **describe(code_for(error, default))}, ensure_ascii=False), file=sys.stderr)
         sys.exit(1)

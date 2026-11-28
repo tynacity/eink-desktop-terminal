@@ -29,6 +29,24 @@ $python = ".\desktop\.venv\Scripts\python.exe"
 - 只想生成预览，可运行 `& $python desktop/einkctl.py preview --dashboard --dashboard-style timetable --output desktop/output/preview-example.png`。
 - 连接设备后，用 `& $python desktop/einkctl.py status` 查看串口和冷却状态。用 `& $python desktop/einkctl.py --help` 查看传图、自动更新等命令。
 
+## 查询错误码
+
+两个 CLI 共用一份离线错误码目录。每条记录包含稳定的 `code`、中文说明 `summary` 和处理建议 `action`。在上面创建的 PowerShell 环境中，可以查询单个代码，也可以列出全部代码。
+
+```powershell
+& $python desktop/einkctl.py errors AGENDA-001 | ConvertFrom-Json
+(& $python agenda/agendactl.py errors | ConvertFrom-Json).codes | Format-Table code,summary,action -Wrap
+```
+
+| 情况 | 控制台的处理 |
+| --- | --- |
+| 课表读取超时（`AGENDA-001`）或数据库被占用（`STORE-003`） | 保留屏上的上一张画面。自动跟随约 5 秒后重新读取。 |
+| 冷却中（`CTL-002`） | `retry_after_s` 给出还要等待的秒数。 |
+| 已发送但缺少匹配的设备回执（`FRAME-001`） | 返回 `unconfirmed`，保留刷新保护间隔。 |
+| 设备已确认，本地记录保存失败（`STORE-007`） | 返回 `confirmed` 和 `warning`，可以检查电脑的输出目录。 |
+
+脚本先读 `status` 判断操作结果，再用 `code` 查原因。查询控制台状态时，`last_issue` 会给出最近一次生成或发送画面的问题，下一次成功确认后清除。未到开课周、当天没课和已结课都是正常的课表状态。`agendactl` 将查询结果写入标准输出，将错误 JSON 写入标准错误。
+
 ## 硬件和固件
 
 本项目适配佳显 ESP32-L、DESPI-C02 和 GDEY0583T81（648×480 黑白屏）。断电后按同名引脚连接两块板，DESPI-C02 的 RESE 开关拨到 0.47 档，再连接屏幕排线。接线和排线方向详见[转接板说明](https://www.good-display.cn/product/505.html)。

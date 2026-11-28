@@ -1,6 +1,5 @@
 """Inspect the e-paper controller or push a local image. Output is one JSON object."""
 
-import argparse
 import base64
 from collections import deque
 from contextlib import redirect_stdout
@@ -25,6 +24,7 @@ import main as backend
 from app_runtime import DATA_DIR, DRAFT_FILE, LOG_FILE, FrameWorker, RefreshState, Settings, recent_uploads, remember_upload
 from control_commands import OPTIONS, add_controls, image_options
 from image_processing import image_frame, load_image
+from terminal_errors import CATALOG, JsonParser, catalog_result, code_for, describe, tagged
 
 
 EXIT_CODES = {"confirmed": 0, "invalid_image": 2, "busy": 3, "cooldown": 3,
@@ -39,12 +39,28 @@ def pipe_name(folder, command="push"):
     return f"EInkTerminal-{key}-{command}-v1"
 
 
-def worker_reply(kind, message, elapsed, payload):
+def diagnostic_result(result):
+    """Enrich both local and IPC replies, including replies from older panels."""
+    code = result.get("code")
+    if not code:
+        code = {"ipc_access_denied": "CTL-003", "unsaved_settings": "CTL-005",
+                "initializing": "CTL-006"}.get(result.get("reason"))
+    if not code:
+        code = {"invalid_request": "INPUT-001", "invalid_image": "INPUT-002", "busy": "CTL-001",
+                "cooldown": "CTL-002", "unconfirmed": "FRAME-001", "offline": "USB-001",
+                "port_required": "USB-002", "not_sent": "CTL-008", "unknown": "SYS-001"}.get(result["status"])
+    if isinstance(code, str) and code in CATALOG and "summary" not in result:
+        return {**result, **describe(code)}
+    return result
+
+
+def worker_reply(kind, message, elapsed, payload, issue_code=None):
     if kind == "confirmed":
         return {"status": "confirmed", "crc32": f"{zlib.crc32(payload):08X}",
-                "elapsed_s": round(elapsed, 3), "message": message}
+                "elapsed_s": round(elapsed, 3), "message": message,
+                **({"warning": describe(issue_code)} if issue_code else {})}
     return {"status": "unconfirmed" if kind == "unconfirmed" else "not_sent",
-            "message": message}
+            "message": message, **({"code": issue_code} if issue_code else {})}
 
 
 def listen_local(parent, folder, command, handle):
@@ -57,7 +73,7 @@ def listen_local(parent, folder, command, handle):
 
         def reply(result):
             if isValid(sock) and sock.state() == QLocalSocket.LocalSocketState.ConnectedState:
-                sock.write(json.dumps(result).encode("ascii") + b"\n")
+                sock.write(json.dumps(diagnostic_result(result)).encode("ascii") + b"\n")
                 sock.disconnectFromServer()
 
         handle(sock, reply)
@@ -175,21 +191,24 @@ def control(request):
                     if transport_in_use():
                         return {"status": "busy", "message": "Another watcher owns the transport."}
                     return {"status": "ok", "automatic": False, "controller": "standalone"}
-                started = start_background_panel()
+                try:
+                    started = start_background_panel()
+                except OSError as error:
+                    return {"status": "not_sent", "code": "CTL-004", "message": str(error)}
             elif probe.error() == QLockFile.LockError.LockFailedError:
                 # Allow a concurrently starting panel to publish its command endpoint.
                 deadline = min(deadline, time.monotonic() + 4)
             else:
-                return {"status": "not_sent", "message": "Cannot inspect the controller lock."}
+                return {"status": "not_sent", "code": "CTL-004", "message": "Cannot inspect the controller lock."}
         if time.monotonic() >= deadline:
-            return {"status": "busy", "message": "Control endpoint unavailable. Check the running panel version."}
+            return {"status": "busy", "code": "CTL-004", "message": "Control endpoint unavailable. Check the running panel version."}
         time.sleep(0.1)
     try:
         if sock.write(wire) != len(wire):
             raise OSError("Incomplete control request.")
         return read_reply(sock, 260)
     except (ValueError, OSError) as error:
-        return {"status": "unconfirmed", "message": str(error)}
+        return {"status": "unconfirmed", "message": str(error), "code": code_for(error, "FRAME-001")}
     finally:
         sock.abort()
 
@@ -199,10 +218,13 @@ def read_reply(sock, seconds):
     while not sock.canReadLine():
         ms = int((deadline - time.monotonic()) * 1000)
         if ms <= 0 or (not sock.waitForReadyRead(ms) and not sock.canReadLine()):
-            raise OSError("No final reply from the control panel.")
-    result = json.loads(bytes(sock.readLine()))
-    if not isinstance(result, dict) or not isinstance(result.get("status"), str):
-        raise ValueError("Invalid control panel reply.")
+            raise tagged(OSError("No final reply from the control panel."), "CTL-004")
+    try:
+        result = json.loads(bytes(sock.readLine()))
+        if not isinstance(result, dict) or not isinstance(result.get("status"), str):
+            raise ValueError("Invalid control panel reply.")
+    except ValueError as error:
+        raise tagged(ValueError(str(error)), "CTL-004") from error
     return result
 
 
@@ -212,7 +234,7 @@ def push_via_panel(payload, folder):
     if not sock.waitForConnected(1000):
         if sock.error() == QLocalSocket.LocalSocketError.SocketAccessError:
             return {"status": "not_sent", **PIPE_ACCESS_ERROR}
-        return {"status": "busy", "message": "Another CLI owns the controller, or the open panel does not support CLI push. Retry or reopen the updated panel."}
+        return {"status": "busy", "code": "CTL-004", "message": "Another CLI owns the controller, or the open panel does not support CLI push. Retry or reopen the updated panel."}
     try:
         if sock.write(payload) != len(payload):
             raise OSError("Incomplete control request.")
@@ -220,10 +242,10 @@ def push_via_panel(payload, folder):
         if result["status"] not in EXIT_CODES:
             raise ValueError("Invalid control panel reply.")
         if result["status"] == "confirmed" and result.get("crc32") != f"{zlib.crc32(payload):08X}":
-            raise ValueError("Control panel acknowledged a different image.")
+            raise tagged(ValueError("Control panel acknowledged a different image."), "FRAME-003")
         return result
     except (ValueError, OSError) as error:
-        return {"status": "unconfirmed", "message": str(error)}
+        return {"status": "unconfirmed", "message": str(error), "code": code_for(error, "FRAME-001")}
     finally:
         sock.abort()
 
@@ -255,10 +277,12 @@ def status_snapshot(settings, state, controller, busy=False, owns_transport=Fals
         status, result["message"] = "offline", str(error)
     except ValueError as error:
         status, result["message"] = "port_required", str(error)
+    if status in ("offline", "port_required"):
+        result["connection_issue"] = describe("USB-001" if status == "offline" else "USB-002")
     if busy or (not owns_transport and transport_in_use()):
         status = "busy"
     elif state.warning and controller == "standalone":
-        status, result["message"] = "unknown", state.warning
+        status, result["message"], result["code"] = "unknown", state.warning, "STORE-006"
     elif remaining:
         status = "cooldown"
     return dict(result, status=status)
@@ -283,8 +307,9 @@ def get_status():
         instance = QLockFile(str(path))
         if not instance.tryLock(0):
             if instance.error() != QLockFile.LockError.LockFailedError:
-                raise OSError("Cannot inspect the desktop control lock.")
+                raise tagged(OSError("Cannot inspect the desktop control lock."), "CTL-004")
             result = status_snapshot(Settings.load(), RefreshState(), "occupied", busy=True)
+            result["code"] = "CTL-004"
             result["message"] = "Another client owns the controller or the open panel has no status endpoint."
             return result
         instance.unlock()
@@ -298,7 +323,7 @@ def push_frame(payload):
     instance = QLockFile(str(DATA_DIR / "control-panel.lock"))
     if not instance.tryLock(0):
         if instance.error() != QLockFile.LockError.LockFailedError:
-            return {"status": "not_sent", "message": "Cannot acquire the desktop control lock."}
+            return {"status": "not_sent", "code": "CTL-004", "message": "Cannot acquire the desktop control lock."}
         return push_via_panel(payload, DATA_DIR)
     try:
         with backend.acquire_watch_lock():
@@ -308,18 +333,20 @@ def push_frame(payload):
                 if state.warning:
                     # A new one-shot process must see the same recovery deadline.
                     state.hold(remaining)
-                return {"status": "cooldown", "retry_after_s": remaining}
+                return {"status": "cooldown", "retry_after_s": remaining,
+                        **({"warning": describe("STORE-006")} if state.warning else {})}
             settings = replace(Settings.load(), content="image")
             worker = FrameWorker(settings, state, send=True, payload=payload)
             result = {}
             worker.log.connect(lambda line: print(line, file=sys.stderr, flush=True))
-            worker.result.connect(lambda kind, msg, sec: result.update(worker_reply(kind, msg, sec, payload)))
+            worker.result.connect(lambda kind, msg, sec: result.update(worker_reply(kind, msg, sec, payload, worker.issue_code)))
             worker.run()
             if result.get("status") == "confirmed":
                 try:
                     remember_upload(DATA_DIR, payload, state.last_confirmed, recent_uploads(DATA_DIR))
                 except (OSError, ValueError) as error:
                     result["message"] += f"; recent upload history could not be saved: {error}"
+                    result["warning"] = describe("STORE-007")
             return result
     except BlockingIOError as error:
         return {"status": "busy", "message": str(error)}
@@ -350,7 +377,7 @@ def with_wait(attempt, wait):
         try:
             time.sleep(min(delay, budget))
         except KeyboardInterrupt:
-            return {"status": "not_sent", "message": "Interrupted while waiting to send."}
+            return {"status": "not_sent", "code": "CTL-007", "message": "Interrupted while waiting to send."}
 
 
 def save_export(frame, destination):
@@ -375,6 +402,11 @@ def save_export(frame, destination):
 
 def run_command(args):
     name = args.command
+    if name == "errors":
+        try:
+            return {"status": "ok", **catalog_result(args.code)}
+        except ValueError as error:
+            return {"status": "invalid_request", "message": str(error)}
     if name == "status":
         return get_status()
     if name in ("push", "preview"):
@@ -388,13 +420,16 @@ def run_command(args):
         if args.image:
             if Path(args.image).resolve() == Path(args.output).resolve():
                 raise ValueError("Use a different path for the output PNG.")
-            frame = image_frame(load_image(args.image), **options)
+            try:
+                frame = image_frame(load_image(args.image), **options)
+            except (OSError, ValueError, Image.DecompressionBombError) as error:
+                raise tagged(ValueError(str(error)), "INPUT-002") from error
         elif args.confirmed:
             crc = RefreshState().last_crc32
             with Image.open(backend.OUTPUT) as im:
                 frame = backend.encode_image(im)
             if crc and crc != f"{zlib.crc32(frame):08X}":
-                raise ValueError("Cached image differs from the last device confirmation.")
+                raise tagged(ValueError("Cached image differs from the last device confirmation."), "FRAME-003")
         else:
             result = control({"command": name, "dashboard": args.dashboard, "editor": args.editor,
                               "draft": args.draft, "values": overrides})
@@ -402,7 +437,7 @@ def run_command(args):
                 return result
             frame = base64.b64decode(result["frame"], validate=True)
             if result["crc32"] != f"{zlib.crc32(frame):08X}":
-                raise ValueError("Preview checksum mismatch.")
+                raise tagged(ValueError("Preview checksum mismatch."), "FRAME-003")
         return save_export(frame, args.output)
     if name == "ports":
         return {"status": "ok", "ports": [{"port": p.device, "description": p.description}
@@ -434,8 +469,9 @@ def run_command(args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = JsonParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("errors", help="查询错误码").add_argument("code", nargs="?")
     commands.add_parser("status", help="Report port, availability, cooldown and last confirmed frame")
     push = commands.add_parser("push", help="Push one image")
     push.add_argument("image", type=Path)
@@ -452,11 +488,15 @@ def main(argv=None):
     try:
         with redirect_stdout(sys.stderr):
             result = run_command(args)
-    except (OSError, ValueError, TypeError, AttributeError, Image.DecompressionBombError) as error:
-        result = {"status": "unknown" if args.command == "status" else "not_sent", "message": str(error)}
+    except Exception as error:
+        default = ("STORE-005" if isinstance(error, OSError) else
+                   "INPUT-001" if isinstance(error, ValueError) else "SYS-001")
+        result = {"status": "unknown" if args.command == "status" else "not_sent",
+                  "message": str(error), "code": code_for(error, default)}
     except KeyboardInterrupt:
         result = {"status": "unknown" if args.command == "status" else "unconfirmed",
-                  "message": "Interrupted before a final result."}
+                  "message": "Interrupted before a final result.", "code": "CTL-007"}
+    result = diagnostic_result(result)
     print(json.dumps(result, ensure_ascii=True), flush=True)
     if args.command == "status":
         return 4 if result["status"] == "unknown" else 0

@@ -5,6 +5,7 @@ from contextlib import closing
 from datetime import datetime
 
 from timetable import CAMPUS_TIME, WEEKDAYS
+from terminal_errors import tagged
 
 
 def local_stamp(value):
@@ -23,18 +24,36 @@ def _record(row):
 
 
 def read_events(path):
-    if not path.is_file():
+    try:
+        path.stat()
+    except FileNotFoundError:
         return []
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
             return []
-        return [_record(row) for row in db.execute("SELECT * FROM events ORDER BY start, id")]
+        rows = db.execute("SELECT id,title,kind,start,end,place,done FROM events ORDER BY start, id")
+        items = []
+        for row in rows:
+            try:
+                if (not isinstance(row["title"], str) or not row["title"].strip()
+                        or not isinstance(row["place"], str) or row["kind"] not in ("event", "deadline")
+                        or row["done"] not in (0, 1) or local_stamp(row["start"]) != row["start"]
+                        or (row["end"] is not None and (local_stamp(row["end"]) != row["end"]
+                            or row["end"] <= row["start"] or row["kind"] == "deadline"))):
+                    raise ValueError("安排字段无效")
+            except (ValueError, OverflowError) as exc:
+                raise tagged(ValueError(f"第 {row['id']} 项安排的数据有误"), "STORE-004") from exc
+            items.append(_record(row))
+        return items
 
 
 def write_event(path, values, event_id=None, *, remove=False):
-    if event_id is not None and not path.is_file():
-        raise ValueError("找不到这项安排")
+    if event_id is not None:
+        try:
+            path.stat()
+        except FileNotFoundError as exc:
+            raise tagged(ValueError("找不到这项安排"), "AGENDA-006") from exc
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
         db.row_factory = sqlite3.Row
@@ -46,7 +65,7 @@ def write_event(path, values, event_id=None, *, remove=False):
         if event_id is not None:
             row = db.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
             if row is None:
-                raise ValueError("这项安排已删除")
+                raise tagged(ValueError("这项安排已删除"), "AGENDA-006")
             item.update(_record(row))
             if remove:
                 db.execute("DELETE FROM events WHERE id=?", (event_id,))
