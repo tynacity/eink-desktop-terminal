@@ -30,7 +30,9 @@ $python = ".\desktop\.venv\Scripts\python.exe"
 - 只想生成预览，可运行 `& $python desktop/einkctl.py preview --dashboard --dashboard-style timetable --output desktop/output/preview-example.png`。
 - 连接设备后，用 `& $python desktop/einkctl.py status` 查看串口和冷却状态。用 `& $python desktop/einkctl.py --help` 查看传图、自动更新等命令。
 
-个人终端约每 2 秒重读本地课表和个人日程。墨水屏控制台通过配套 CLI 读取默认数据目录，在自动更新的刷新间隔结束后显示最新安排。个人终端用 `--data-dir` 打开的其他课表单独使用。控制台待办独立保存。
+个人终端约每 2 秒重读本地课表和个人日程。墨水屏控制台通过配套 CLI 读取默认数据目录，在自动更新的刷新间隔结束后显示最新安排。个人终端用 `--data-dir` 打开的其他课表单独使用。在个人终端的「待办」或控制台的「状态页」都能添加、改名、勾选和删除待办，另一边打开的列表约 1.5 秒内更新。两边共用最多 6 条待办，每条最多 100 字。旧控制台的待办及完成状态会自动迁入。自动更新开启时，课表总览在冷却结束后显示首条未完成待办和完成数。
+
+个人终端的 `agendactl todo list` 返回固定 ID，可用 `agendactl todo done ID` 勾选。控制台的 `einkctl todo done 1` 沿用从 1 开始的列表序号。两套 CLI 都支持 `list/add/edit/done/undo/remove`。
 
 ## 查询错误码
 

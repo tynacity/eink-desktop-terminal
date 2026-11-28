@@ -3,7 +3,7 @@
 import base64
 from collections import deque
 from contextlib import redirect_stdout
-from dataclasses import asdict, replace
+from dataclasses import replace
 import hashlib
 import json
 import math
@@ -22,7 +22,8 @@ from shiboken6 import isValid
 
 import main as backend
 from app_runtime import DATA_DIR, DRAFT_FILE, LOG_FILE, FrameWorker, RefreshState, Settings, recent_uploads, remember_upload
-from control_commands import OPTIONS, add_controls, image_options
+from control_commands import OPTIONS, add_controls, image_options, settings_record, todo_reply
+from shared_todos import TodoStore
 from image_processing import image_frame, load_image
 from terminal_errors import CATALOG, JsonParser, catalog_result, code_for, describe, tagged
 
@@ -456,13 +457,19 @@ def run_command(args):
         return {"status": "ok", "lines": lines}
     if name == "settings":
         if args.operation == "get":
-            return {"status": "ok", "settings": asdict(Settings.load())}
+            return {"status": "ok", "settings": settings_record(Settings.load(), TodoStore().list())}
         values = {k: v for k, v in vars(args).items() if k in OPTIONS}
         if not values:
             raise ValueError("Specify at least one setting.")
         return control({"command": name, "values": values})
-    if name == "todo" and args.operation == "list":
-        return {"status": "ok", "todos": Settings.load().todos}
+    if name == "todo":
+        store = TodoStore()
+        if args.operation == "list":
+            return {"status": "ok", "todos": [{"text": row["text"], "done": row["done"]} for row in store.list()]}
+        try:
+            return todo_reply(Settings.load(), store, vars(args))
+        except ValueError as error:
+            return {"status": "invalid_request", "code": code_for(error, "INPUT-001"), "message": str(error)}
     if name == "refresh":
         return with_wait(lambda: control({"command": name}), args.wait)
     return control(vars(args))

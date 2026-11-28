@@ -9,6 +9,7 @@ import json
 import math
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -20,6 +21,7 @@ from PySide6.QtCore import QThread, Signal
 
 import main as backend
 from control_commands import OPTIONS
+from shared_todos import TodoStore
 from terminal_errors import CATALOG, code_for, notice, tagged
 
 DATA_DIR = backend.OUTPUT.parent
@@ -239,6 +241,7 @@ class FrameWorker(QThread):
         self.send = send
         self.payload = payload
         self.codex_monitor = None
+        self.todo_store = TodoStore()
         self.rendered_codex = None
         self.issue_code = None
         self.retry_delay = backend.RECONNECT_DELAY
@@ -295,6 +298,14 @@ class FrameWorker(QThread):
                                 self.retry_delay = settings.interval
                             self.fail("waiting", code, error)
                             return
+                    todos = []
+                    if settings.dashboard_style != "classic":
+                        try:
+                            todos = (timetable["todos"] if timetable is not None and "todos" in timetable
+                                     else self.todo_store.list())
+                        except (OSError, ValueError, sqlite3.Error) as error:
+                            self.fail("waiting", code_for(error, "STORE-004"), error)
+                            return
                     if self.codex_monitor is not None:
                         self.rendered_codex = self.codex_monitor.latest.state
                     try:
@@ -303,7 +314,7 @@ class FrameWorker(QThread):
                             settings.title or "桌面墨水屏终端", settings.subtitle, settings.note,
                             style=settings.dashboard_style, font_size=settings.dashboard_font_size,
                             dark_header=settings.dark_header, border=settings.dashboard_border,
-                            show_metrics=settings.show_metrics, todos=settings.todos, codex_state=self.rendered_codex,
+                            show_metrics=settings.show_metrics, todos=todos, codex_state=self.rendered_codex,
                             timetable=timetable,
                         )
                     except (KeyError, ValueError, IndexError, TypeError, AttributeError) as error:

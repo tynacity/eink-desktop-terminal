@@ -1,11 +1,12 @@
 """Native Windows control panel for the desktop e-paper terminal."""
 
 import base64
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
+import sqlite3
 import sys
 import time
 import zlib
@@ -15,7 +16,7 @@ from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QImag
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
     QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSlider,
     QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
@@ -23,7 +24,9 @@ from PySide6.QtWidgets import (
 from app_runtime import (DATA_DIR, DRAFT_FILE, LOG_FILE, FrameWorker, RefreshState, Settings,
                          recent_uploads, remember_upload, write_json)
 from codex_events import CodexMonitor
-from control_commands import edited_settings
+from control_commands import edited_settings, settings_record, todo_reply
+from shared_todos import TodoStore
+from todo_editor import TodoEditor
 from einkctl import listen_for_controls, listen_for_pushes, listen_for_status, status_snapshot, worker_reply
 from image_processing import image_frame, load_image
 from windows_integration import WindowsEvents, login_startup_enabled, set_login_startup
@@ -162,6 +165,7 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError, TypeError, AttributeError) as error:
             self.settings = Settings()
             load_warning = f"已使用默认设置。{notice(code_for(error, 'INPUT-003'), error)}"
+        self.todo_store = TodoStore()
         self.refresh_state = RefreshState()
         self.codex_monitor = None
         self.automatic = False
@@ -468,19 +472,9 @@ class MainWindow(QMainWindow):
         self.metrics_check = QCheckBox("显示 CPU / GPU / 内存")
         for control in (self.font_size_input, self.dark_header_check, self.border_check, self.metrics_check):
             options.addWidget(control)
-        options.addWidget(label("本地待办 · 最多 6 条\n勾选完成，双击修改；长文本在屏幕上省略。", "caption", True))
-        self.todo_list = QListWidget()
-        self.todo_list.setMinimumHeight(140)
-        options.addWidget(self.todo_list)
-        self.todo_input = QLineEdit()
-        self.todo_input.setMaxLength(100)
-        self.todo_input.setPlaceholderText("输入一条待办，回车添加")
-        self.todo_input.returnPressed.connect(self.add_todo)
-        options.addWidget(self.todo_input)
-        row = QHBoxLayout()
-        row.addWidget(button("添加", self.add_todo))
-        row.addWidget(button("删除选中", self.remove_todo))
-        options.addLayout(row)
+        options.addWidget(label("待办 · 最多 6 条\n勾选完成，双击修改。", "caption", True))
+        self.todo_editor = TodoEditor(self.todo_store)
+        options.addWidget(self.todo_editor)
         options.addWidget(label("课表总览从桌面终端读取当前课程和周课表，可附上待办与电脑负载。", "caption", True))
         options.addStretch()
         scroll = QScrollArea()
@@ -507,32 +501,15 @@ class MainWindow(QMainWindow):
         style = self.style_combo.currentData()
         for control in (self.title_input, self.subtitle_input, self.note_input):
             control.setEnabled(style != "timetable")
-        for control in (self.font_size_input, self.dark_header_check, self.border_check, self.metrics_check,
-                        self.todo_list, self.todo_input):
+        for control in (self.font_size_input, self.dark_header_check, self.border_check, self.metrics_check):
             control.setEnabled(style != "classic")
 
-    def add_todo(self):
-        text = self.todo_input.text().strip()
-        if not text or self.todo_list.count() >= 6:
-            return
-        item = QListWidgetItem(text)
-        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEditable)
-        item.setCheckState(Qt.CheckState.Unchecked)
-        self.todo_list.addItem(item)
-        self.todo_input.clear()
-
-    def remove_todo(self):
-        self.todo_list.takeItem(self.todo_list.currentRow())
-
     def design_settings(self):
-        todos = [{"text": self.todo_list.item(i).text().strip(),
-                  "done": self.todo_list.item(i).checkState() == Qt.CheckState.Checked}
-                 for i in range(self.todo_list.count())]
         return replace(self.settings, title=self.title_input.text().strip(),
                        subtitle=self.subtitle_input.text().strip(), note=self.note_input.text().strip(),
                        dashboard_style=self.style_combo.currentData(), dashboard_font_size=self.font_size_input.value(),
                        dark_header=self.dark_header_check.isChecked(), dashboard_border=self.border_check.isChecked(),
-                       show_metrics=self.metrics_check.isChecked(), todos=todos)
+                       show_metrics=self.metrics_check.isChecked())
 
     def preview_design(self):
         if self.worker is not None or self.quitting or self.system_pauses:
@@ -678,12 +655,6 @@ class MainWindow(QMainWindow):
         self.dark_header_check.setChecked(settings.dark_header)
         self.border_check.setChecked(settings.dashboard_border)
         self.metrics_check.setChecked(settings.show_metrics)
-        self.todo_list.clear()
-        for todo in settings.todos:
-            self.todo_input.setText(todo["text"])
-            self.add_todo()
-            self.todo_list.item(self.todo_list.count() - 1).setCheckState(
-                Qt.CheckState.Checked if todo["done"] else Qt.CheckState.Unchecked)
         self.update_design_controls()
         self.update_summary()
 
@@ -930,10 +901,20 @@ class MainWindow(QMainWindow):
                     return
         elif cmd == "follow" and self.settings.content == "status" and self.automatic:
             pass  # An already active follow remains successful even during a transfer.
+        elif cmd == "todo":
+            try:
+                result = todo_reply(self.settings, self.todo_store, request)
+            except (KeyError, ValueError, TypeError) as error:
+                result = {"status": "invalid_request", "code": code_for(error, "INPUT-001"), "message": str(error)}
+            except (OSError, sqlite3.Error) as error:
+                result = {"status": "not_sent", "code": code_for(error, "STORE-005"), "message": str(error)}
+            self.todo_editor.refresh()
+            reply(result)
+            return
         elif self.cli_busy():
             reply({"status": "busy", "message": "Controller has an active or pending operation."})
             return
-        elif cmd in ("settings", "todo"):
+        elif cmd == "settings":
             self.edit_from_cli(request, reply)
             return
         elif cmd in ("restore", "follow"):
@@ -1006,11 +987,12 @@ class MainWindow(QMainWindow):
             return
         try:
             updated = edited_settings(self.settings, request)
+            record = settings_record(updated, self.todo_store.list())
             updated.save()
         except (ValueError, TypeError, KeyError, AttributeError) as error:
-            reply({"status": "invalid_request", "code": "INPUT-003" if request["command"] == "settings" else "INPUT-001", "message": str(error)})
+            reply({"status": "invalid_request", "code": code_for(error, "INPUT-003"), "message": str(error)})
             return
-        except OSError as error:
+        except (OSError, sqlite3.Error) as error:
             reply({"status": "not_sent", "message": str(error), "code": code_for(error, "STORE-005")})
             return
         self.settings = updated
@@ -1018,7 +1000,7 @@ class MainWindow(QMainWindow):
         self.fill_settings()
         self.login_check.setChecked(login_draft)
         self.refresh_ports(updated.port)
-        reply({"status": "ok", "settings": asdict(updated)})
+        reply({"status": "ok", "settings": record})
 
     def show_codex(self, snap):
         state = backend.CODEX_LABELS[snap.state]
@@ -1266,6 +1248,7 @@ class MainWindow(QMainWindow):
     def launch_worker(self, send, payload=None, settings_override=None):
         self.stopping = False
         self.worker = FrameWorker(replace(settings_override or self.settings), self.refresh_state, send, self, payload=payload)
+        self.worker.todo_store = self.todo_store
         self.worker.codex_monitor = self.codex_monitor
         self.worker.log.connect(self.log_message)
         self.worker.phase.connect(self.activity.setText)

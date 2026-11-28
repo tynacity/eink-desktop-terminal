@@ -1,7 +1,9 @@
 """Command-line options and validated edits shared by the CLI and desktop owner."""
 
 import argparse
-from dataclasses import replace
+from dataclasses import asdict, replace
+
+from shared_todos import add_todo_commands
 
 
 OPTIONS = {
@@ -55,15 +57,7 @@ def add_controls(commands):
     edit = subs.add_parser("set")
     for key, options in OPTIONS.items():
         edit.add_argument("--" + key.replace("_", "-"), default=argparse.SUPPRESS, **options)
-    todo = commands.add_parser("todo", help="Manage dashboard tasks by their one-based position")
-    actions = todo.add_subparsers(dest="operation", required=True)
-    actions.add_parser("list")
-    actions.add_parser("add").add_argument("text")
-    for name in ("edit", "done", "undo", "remove"):
-        sub = actions.add_parser(name)
-        sub.add_argument("index", type=int)
-        if name == "edit":
-            sub.add_argument("text")
+    add_todo_commands(commands, by_position=True)
     login = commands.add_parser("login", help="Read or change the current-user login startup setting")
     login.add_argument("operation", choices=("get", "on", "off"))
     logs = commands.add_parser("logs", help="Read recent controller log lines")
@@ -71,29 +65,19 @@ def add_controls(commands):
 
 
 def edited_settings(settings, request):
-    if request["command"] == "settings":
-        updates = request["values"]
-        if not isinstance(updates, dict) or not updates or updates.keys() - OPTIONS.keys():
-            raise ValueError("Specify supported settings to change.")
-        updates = {key: value.strip() if isinstance(value, str) else value for key, value in updates.items()}
-        updated = replace(settings, **updates)
-    else:
-        items = [dict(todo) for todo in settings.todos]
-        op = request["operation"]
-        if op == "add":
-            items.append({"text": request["text"].strip(), "done": False})
-        else:
-            index = request["index"]
-            if type(index) is not int or not 1 <= index <= len(items):
-                raise ValueError("No task at that position.")
-            if op == "remove":
-                items.pop(index - 1)
-            elif op == "edit":
-                items[index - 1]["text"] = request["text"].strip()
-            elif op in ("done", "undo"):
-                items[index - 1]["done"] = op == "done"
-            else:
-                raise ValueError("Unknown task operation.")
-        updated = replace(settings, todos=items)
+    updates = request["values"]
+    if not isinstance(updates, dict) or not updates or updates.keys() - OPTIONS.keys():
+        raise ValueError("Specify supported settings to change.")
+    updates = {key: value.strip() if isinstance(value, str) else value for key, value in updates.items()}
+    updated = replace(settings, **updates)
     updated.validate()
     return updated
+
+
+def settings_record(settings, rows):
+    return {**asdict(settings), "todos": [{"text": row["text"], "done": row["done"]} for row in rows]}
+
+
+def todo_reply(settings, store, request):
+    rows = store.apply(request["operation"], text=request.get("text"), index=request.get("index"))
+    return {"status": "ok", "settings": settings_record(settings, rows)}

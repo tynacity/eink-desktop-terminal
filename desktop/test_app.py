@@ -1,6 +1,7 @@
 """Exercise real Qt worker completion and desktop scheduling without hardware."""
 
 from contextlib import ExitStack
+import importlib.util
 import os
 from pathlib import Path
 import json
@@ -17,7 +18,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image
-from PySide6.QtCore import QLockFile
+from PySide6.QtCore import QLockFile, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -49,6 +50,7 @@ class DesktopControlTests(unittest.TestCase):
         ):
             self.stack.enter_context(patch(target, value))
         self.stack.enter_context(patch.object(Settings, "load", return_value=settings))
+        self.stack.enter_context(patch.object(app, "TodoStore", return_value=app.TodoStore(folder)))
         self.stack.enter_context(patch.object(app, "login_startup_enabled", return_value=False))
         self.startup_writer = self.stack.enter_context(patch.object(app, "set_login_startup"))
         save_settings = Settings.save
@@ -63,7 +65,8 @@ class DesktopControlTests(unittest.TestCase):
         self.sender = self.stack.enter_context(patch.object(backend, "send_frame", side_effect=self.send))
         self.window = app.MainWindow(start_enabled=False)
         self.addCleanup(self.cleanup_window)
-        self.pump_until(lambda: self.window.worker is None and self.window.preview_payload is not None)
+        self.pump_until(lambda: self.window.worker is None and self.window.preview_payload is not None
+                        and not self.window.image_preview_timer.isActive())
 
     @staticmethod
     def send(*args, on_payload_start, should_abort=None):
@@ -73,7 +76,8 @@ class DesktopControlTests(unittest.TestCase):
     def pump_until(self, condition):
         deadline = time.monotonic() + 4
         while not condition() and time.monotonic() < deadline:
-            QTest.qWait(20)
+            qt_app.processEvents()
+            time.sleep(0.01)
         self.assertTrue(condition(), "Qt task failed to finish")
 
     def cleanup_window(self):
@@ -261,9 +265,49 @@ class DesktopControlTests(unittest.TestCase):
         done = invoke(command="todo", operation="done", index=1)
         self.assertTrue(done["settings"]["todos"][0]["done"])
         self.window.title_input.setText("尚未保存")
-        self.assertEqual(invoke(command="todo", operation="remove", index=1)["reason"], "unsaved_settings")
+        self.assertEqual(invoke(command="todo", operation="remove", index=1)["settings"]["todos"], [])
+        self.assertEqual(invoke(command="settings", values={"port": "COM10"})["reason"], "unsaved_settings")
         self.assertEqual(self.window.title_input.text(), "尚未保存")
         self.sender.assert_not_called()
+
+    def test_shared_editors_and_latest_tasks_after_cooldown(self):
+        panel = self.window.todo_editor
+        agenda_dir = Path(__file__).resolve().parents[1] / "agenda"
+        with patch.object(sys, "path", [str(agenda_dir), *sys.path]):
+            spec = importlib.util.spec_from_file_location("agenda_window", agenda_dir / "app.py")
+            agenda_app = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(agenda_app)
+        window = agenda_app.AgendaWindow(self.window.todo_store.path.with_name("timetable.sqlite3"))
+        self.addCleanup(window.close)
+        window.show()
+        window.todos_button.click()
+        peer = window.todo_editor
+        self.window.show()
+        self.window.navigation.setCurrentRow(2)
+        self.window.settings.dashboard_style = "cards"
+        self.state.hold(180)
+        self.window.start_updates()
+        panel.input.setText("第一条")
+        panel.add()
+        self.pump_until(lambda: peer.list.count() == 1)
+        peer.list.item(0).setCheckState(Qt.CheckState.Checked)
+        peer.input.setText("第二条")
+        peer.add()
+        panel.input.setText("尚未提交")
+        self.pump_until(lambda: panel.list.count() == 2)
+        self.assertEqual(panel.list.item(0).checkState(), Qt.CheckState.Checked)
+        self.assertEqual(panel.input.text(), "尚未提交")
+        panel.list.item(1).setCheckState(Qt.CheckState.Checked)
+        self.pump_until(lambda: peer.list.item(1).checkState() == Qt.CheckState.Checked)
+        self.window.tick()
+        self.sender.assert_not_called()
+        with patch.object(backend, "render_dashboard", wraps=backend.render_dashboard) as render:
+            self.state.deadline = time.monotonic()
+            self.window.tick()
+            self.pump_until(lambda: self.window.worker is None)
+            self.sender.assert_called_once()
+            rows = render.call_args.kwargs["todos"]
+            self.assertEqual([(r["text"], r["done"]) for r in rows], [("第一条", True), ("第二条", True)])
 
     def test_pause_during_transmission_waits_for_completion(self):
         started = threading.Event()
@@ -466,8 +510,8 @@ class DesktopControlTests(unittest.TestCase):
         self.window.settings.content = "image"
         self.window.style_combo.setCurrentIndex(2)
         self.window.title_input.setText("今日工作")
-        self.window.todo_input.setText("完成本地待办编辑")
-        self.window.add_todo()
+        self.window.todo_editor.input.setText("完成本地待办编辑")
+        self.window.todo_editor.add()
         self.window.preview_design()
         self.pump_until(lambda: self.window.worker is None)
         self.sender.assert_not_called()
@@ -476,7 +520,7 @@ class DesktopControlTests(unittest.TestCase):
         self.window.apply_settings()
         self.pump_until(lambda: self.window.worker is None)
         self.assertEqual(self.window.settings.dashboard_style, "cards")
-        self.assertEqual(self.window.settings.todos[0]["text"], "完成本地待办编辑")
+        self.assertEqual(self.window.todo_store.list()[0]["text"], "完成本地待办编辑")
         self.assertEqual(self.window.settings.content, "image")
         self.startup_writer.assert_not_called()
 

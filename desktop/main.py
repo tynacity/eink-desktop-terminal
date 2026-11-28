@@ -317,7 +317,7 @@ def render_information(status, captured_at, title, subtitle, note, style, font_s
     draw.line((28, y + 30, 620, y + 30), fill=0)
     y += 40
     if not todos:
-        draw.text((28, y), "暂无待办，在控制台添加。", font=body, fill=0, anchor="lt")
+        draw.text((28, y), "暂无待办", font=body, fill=0, anchor="lt")
     for todo in todos:
         draw.rectangle((30, y + 3, 45, y + 18), outline=0, width=2)
         if todo["done"]:

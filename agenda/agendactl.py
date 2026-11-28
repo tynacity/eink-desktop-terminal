@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from personal import events_on, personal_summary, read_events, write_event
 from timetable import (WEEKDAYS, campus_now, change_lesson, database_path, day_record,
                        import_file, parse_date, read_store, screen_record)
+from shared_todos import TodoStore, add_todo_commands
 from terminal_errors import JsonParser, catalog_result, code_for, describe, tagged
 
 
@@ -68,11 +69,17 @@ def run():
     for cmd, desc in (("cancel", "停开一次课程"), ("reset", "恢复这一次的原课表安排")):
         commands.add_parser(cmd, help=desc).add_argument("id")
     add_event_commands(commands)
+    add_todo_commands(commands)
     args = parser.parse_args()
     if args.command == "errors":
         return catalog_result(args.code)
     path = database_path(args.data_dir)
     event_path = path.with_name("events.sqlite3")
+    if args.command == "todo":
+        store = TodoStore(path.parent)
+        rows = (store.list() if args.operation == "list" else
+                store.apply(args.operation, text=getattr(args, "text", None), uid=getattr(args, "uid", None)))
+        return {"todos": rows}
     if args.command == "event":
         try:
             return event_command(args, event_path)
@@ -110,6 +117,8 @@ def run():
     if args.command in ("now", "screen"):
         moment = datetime.fromisoformat(args.at) if args.at else campus_now()
         summary = screen_record(table, moment) if args.command == "screen" or not table else table.status(moment)
+        if args.command == "screen":
+            summary["todos"] = TodoStore(path.parent).list()
         return {**summary, **personal_summary(summary, events, moment)}
 
     def daily(day):

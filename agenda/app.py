@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
 from personal import PHASE_LABELS, event_times, events_on, local_stamp, personal_summary, phase, read_events, write_event
 from timetable import (WEEKDAYS, ImportConflict, campus_now, change_lesson, database_path,
                        import_file, parse_date, read_store)
+from shared_todos import TodoStore
+from todo_editor import TodoEditor
 from terminal_errors import code_for, notice
 
 
@@ -304,7 +306,8 @@ class AgendaWindow(QMainWindow):
         self.week_button = button("周课表", lambda: self.view("week"), nav)
         self.day_button = button("当日安排", lambda: self.view("day"), nav)
         self.events_button = button("个人日程", lambda: self.view("events"), nav)
-        for item in (self.week_button, self.day_button, self.events_button):
+        self.todos_button = button("待办", lambda: self.view("todos"), nav)
+        for item in (self.week_button, self.day_button, self.events_button, self.todos_button):
             item.setCheckable(True)
         nav.addSpacing(7)
         self.previous_button = button("‹", lambda: self.step(-1), nav)
@@ -357,6 +360,8 @@ class AgendaWindow(QMainWindow):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
         self.event_table.cellActivated.connect(self.open_event_row)
         self.pages.addWidget(self.event_table)
+        self.todo_editor = TodoEditor(TodoStore(path.parent))
+        self.pages.addWidget(self.todo_editor)
         outer.addWidget(self.pages, 1)
 
         foot = QHBoxLayout()
@@ -562,8 +567,16 @@ class AgendaWindow(QMainWindow):
         self.week_button.setChecked(weekly)
         self.day_button.setChecked(self.mode == "day")
         self.events_button.setChecked(personal)
+        tasks = self.mode == "todos"
+        self.todos_button.setChecked(tasks)
         for control in (self.range_button, self.previous_button, self.today_button, self.next_button):
-            control.setVisible(not personal)
+            control.setVisible(not (personal or tasks))
+        if tasks:
+            self.nav_title.setText("我的待办")
+            self.cover.setText("最多 6 条")
+            self.hint.setText("勾选完成，双击修改")
+            self.pages.setCurrentWidget(self.todo_editor)
+            return
         number = table.week_number(day) if table else None
         self.nav_title.setText((f"第 {number} 周" if number else "周课表") if weekly else WEEKDAYS[day.weekday()])
         self.range_button.setText(f"{monday:%m.%d} — {sunday:%m.%d}" if weekly else f"{day:%Y.%m.%d}")
