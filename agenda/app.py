@@ -247,8 +247,13 @@ class AgendaWindow(QMainWindow):
         screen = QApplication.primaryScreen().availableGeometry()
         self.setMinimumSize(780, 520)
         self.resize(min(1220, screen.width() - 28), min(800, screen.height() - 56))
-        root = QWidget()
-        self.setCentralWidget(root)
+        container = QWidget()
+        self.setCentralWidget(container)
+        views = QVBoxLayout(container)
+        views.setContentsMargins(0, 0, 0, 0)
+        views.setSpacing(0)
+        root = self.full_view = QWidget()
+        views.addWidget(root)
         outer = QVBoxLayout(root)
         outer.setContentsMargins(23, 16, 23, 13)
         outer.setSpacing(10)
@@ -261,6 +266,7 @@ class AgendaWindow(QMainWindow):
         head.addStretch()
         self.clock = label("", "muted")
         head.addWidget(self.clock)
+        button("今日小窗", lambda: self.set_compact(True), head)
         button("导入课表", self.import_dialog, head)
         button("添加安排", self.new_event, head).setObjectName("primary")
         outer.addLayout(head)
@@ -360,10 +366,84 @@ class AgendaWindow(QMainWindow):
         foot.addStretch()
         foot.addWidget(self.hint)
         outer.addLayout(foot)
+        self.compact_view = QWidget()
+        views.addWidget(self.compact_view)
+        self.compact_view.hide()
+        compact = QVBoxLayout(self.compact_view)
+        compact.setContentsMargins(18, 12, 18, 14)
+        compact.setSpacing(5)
+        bar = QHBoxLayout()
+        self.compact_clock = label("", "muted")
+        bar.addWidget(self.compact_clock)
+        bar.addStretch()
+        self.pin = QCheckBox("置顶")
+        self.pin.toggled.connect(self.pin_compact)
+        bar.addWidget(self.pin)
+        button("周课表", lambda: self.set_compact(False), bar)
+        compact.addLayout(bar)
+        self.compact_tag = label("", "muted")
+        self.compact_title = label("", "title")
+        self.compact_when = label()
+        self.compact_place = label()
+        self.compact_next = label("", "muted")
+        self.compact_warning = label("", "minor")
+        for item in (self.compact_tag, self.compact_title, self.compact_when, self.compact_place):
+            item.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            compact.addWidget(item)
+        compact.addStretch()
+        self.compact_next.setStyleSheet("border-top: 1px solid #d5ded6; padding-top: 6px;")
+        for item in (self.compact_next, self.compact_warning):
+            item.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            compact.addWidget(item)
+        self.full_geometry = None
+        self.compact_geometry = None
         self.reload(force=True)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.reload)
         self.timer.start(2000)
+
+    def set_compact(self, enabled):
+        if enabled == (not self.compact_view.isHidden()):
+            return
+        shown = self.isVisible()
+        if enabled:
+            self.full_geometry = self.saveGeometry()
+            if self.isMaximized():
+                self.showNormal()
+            self.full_view.hide()
+            self.compact_view.show()
+            self.setMinimumSize(340, 200)
+            if self.compact_geometry:
+                self.restoreGeometry(self.compact_geometry)
+            else:
+                self.resize(420, 208)
+            self.setWindowTitle("今日 · 桌面终端")
+        else:
+            self.compact_geometry = self.saveGeometry()
+            self.compact_view.hide()
+            self.full_view.show()
+            self.setMinimumSize(780, 520)
+            self.restoreGeometry(self.full_geometry)
+            self.setWindowTitle("桌面终端 · 课程与日程")
+            self.view("week")
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, enabled and self.pin.isChecked())
+        if shown:
+            self.show()
+        self.reload(force=True)
+
+    def pin_compact(self, checked):
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, checked)
+        self.show()
+
+    def fit_compact_text(self):
+        for widget in (self.compact_title, self.compact_when, self.compact_place, self.compact_next):
+            widget.setText(widget.fontMetrics().elidedText(
+                widget.toolTip(), Qt.TextElideMode.ElideRight, widget.contentsRect().width()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "compact_next") and not self.compact_view.isHidden():
+            self.fit_compact_text()
 
     def reload(self, force=False):
         previous_error = self.read_error
@@ -434,6 +514,45 @@ class AgendaWindow(QMainWindow):
                                  (tag, title, when, where)):
             widget.setText(value)
             widget.setToolTip(value)
+        if not self.compact_view.isHidden():
+            self.update_compact(now, status, featured, tag, title, when, where)
+
+    def update_compact(self, now, status, featured, tag, title, when, where):
+        self.compact_clock.setText(self.clock.text())
+        self.compact_tag.setText(tag)
+        upcoming = status.get("next")
+        course = status.get("current") or upcoming
+        today = now.date().isoformat()
+        if featured:
+            if featured["start"][:10] == today and (not featured["end"] or featured["end"][:10] == today):
+                when = featured["time_text"]
+        elif course and course["date"] == today:
+            when = f"{course['start']}–{course['end']}"
+
+        following = ""
+        stamp = now.strftime("%Y-%m-%dT%H:%M")
+        if status.get("current") or (featured and featured["start"] <= stamp):
+            future = [item for item in self.events if item["start"] > stamp] if not self.events_error else []
+            event = personal_summary({"next": upcoming}, future, now).get("featured_event")
+            if event:
+                following = f"接下来　{event['date_text']} {event['time_text']}  {event['title']}  {event['place']}"
+            elif upcoming:
+                day = upcoming["date"][5:].replace("-", "/")
+                following = f"接下来　{day} {upcoming['start']}  {upcoming['course']}  {upcoming['room']}"
+        for widget, value in ((self.compact_title, title), (self.compact_when, when),
+                              (self.compact_place, where), (self.compact_next, following)):
+            widget.setToolTip(value.strip())
+            widget.setVisible(bool(value))
+        problems = []
+        if self.read_error and title != "课表暂时打不开":
+            problems.append("课表暂时打不开")
+        if self.events_error:
+            problems.append("个人日程暂时打不开")
+        self.compact_warning.setText("　".join(problems))
+        self.compact_warning.setVisible(bool(problems))
+        self.compact_warning.setToolTip("\n".join(filter(None, (self.read_error, self.events_error))))
+        self.compact_tag.setToolTip(self.read_error)
+        self.fit_compact_text()
 
     def render(self):
         table, day = self.table, self.selected
@@ -715,10 +834,13 @@ def application():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="桌面终端 · 课程表")
     parser.add_argument("--data-dir")
+    parser.add_argument("--compact", action="store_true", help="打开今日小窗")
     args = parser.parse_args()
     qt = application()
     try:
         window = AgendaWindow(database_path(args.data_dir))
+        if args.compact:
+            window.set_compact(True)
     except Exception as error:
         QMessageBox.critical(None, "桌面终端无法打开", notice(code_for(error), error))
         sys.exit(1)

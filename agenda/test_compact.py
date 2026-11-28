@@ -1,0 +1,74 @@
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
+from app import AgendaWindow, application
+from personal import write_event
+from test_timetable import sample
+from timetable import change_lesson, import_file
+
+
+class CompactWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qt = QApplication.instance() or application()
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "timetable.sqlite3"
+        source = self.path.with_suffix(".json")
+        source.write_text(json.dumps(sample()), encoding="utf-8")
+        import_file(self.path, source)
+        clock = patch("app.campus_now", return_value=datetime.fromisoformat("2026-12-01T09:49+08:00"))
+        self.clock = clock.start()
+        self.addCleanup(clock.stop)
+        self.window = AgendaWindow(self.path)
+        self.addCleanup(self.window.close)
+        self.window.set_compact(True)
+        self.window.show()
+        self.qt.processEvents()
+
+    def test_schedule_changes_and_class_break_use_live_data(self):
+        w = self.window
+        self.assertLess(w.width(), 500)
+        self.assertEqual(w.compact_title.text(), "早课")
+        self.assertIn("午课", w.compact_next.text())
+        uid = "2026-12-01/am"
+        change_lesson(self.path, uid, {"room": "临时教室"})
+        change_lesson(self.path, uid, {"room": "新教室"})
+        event = write_event(w.event_path, {"title": "还书", "start": "2026-12-01 11:20", "place": "图书馆"})
+        self.clock.return_value = datetime.fromisoformat("2026-12-01T09:50+08:00")
+        w.reload()
+        self.assertIn("10:10", w.compact_tag.text())
+        self.assertEqual(w.compact_place.text(), "新教室")
+        self.assertIn("图书馆", w.compact_next.text())
+        write_event(w.event_path, {"done": True}, event["id"])
+        self.clock.return_value = datetime.fromisoformat("2026-12-01T10:10+08:00")
+        w.reload()
+        self.assertIn("正在上课", w.compact_tag.text())
+        self.assertIn("午课", w.compact_next.text())
+
+    def test_pin_week_navigation_and_unavailable_data(self):
+        w = self.window
+        w.pin.click()
+        self.assertTrue(w.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+        w.set_compact(False)
+        self.assertFalse(w.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+        self.assertTrue(w.week_grid.isVisible())
+        self.assertGreaterEqual(w.width(), 780)
+        w.set_compact(True)
+        self.assertTrue(w.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+        w.event_path.write_bytes(b"invalid database")
+        w.reload()
+        self.assertTrue(w.compact_warning.isVisible())
+        self.assertIn("STORE-004", w.compact_warning.toolTip())
+        self.assertEqual(w.compact_title.text(), "早课")

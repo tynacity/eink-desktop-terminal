@@ -14,9 +14,12 @@ foreach ($name in 'agendactl.exe', 'DesktopAgenda.exe') {
     Copy-Item -LiteralPath (Join-Path $dist $name) -Destination (Join-Path $PSScriptRoot $name) -Force
 }
 $shell = New-Object -ComObject WScript.Shell
-$link = $shell.CreateShortcut((Join-Path $root '桌面终端.lnk'))
-$link.TargetPath = Join-Path $PSScriptRoot 'DesktopAgenda.exe'
-$link.WorkingDirectory = $PSScriptRoot
-$link.IconLocation = $link.TargetPath
-$link.Description = '桌面终端 · 课程与日程'
-$link.Save()
+foreach ($entry in '桌面终端','今日小窗') {
+    $link = $shell.CreateShortcut((Join-Path $root ($entry + '.lnk')))
+    $link.TargetPath = Join-Path $PSScriptRoot 'DesktopAgenda.exe'
+    $link.WorkingDirectory = $PSScriptRoot
+    $link.IconLocation = $link.TargetPath
+    $link.Arguments = if ($entry -eq '今日小窗') { '--compact' } else { '' }
+    $link.Description = $entry
+    $link.Save()
+}
