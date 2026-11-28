@@ -44,6 +44,27 @@ V2 首页可以按自然分钟更新。安装支持分钟局刷的接收固件�
 
 个人终端的 `agendactl todo list` 返回固定 ID，可用 `agendactl todo done ID` 勾选。控制台的 `einkctl todo done 1` 沿用从 1 开始的列表序号。两套 CLI 都支持 `list/add/edit/done/undo/remove`。
 
+## Codex 状态
+
+测试范围为本项目的 Codex Desktop 主对话。多个对话同时活动时，优先呈现「需要确认」，其后是「工作中」。控制台随事件更新，V2 首页在整分钟显示最新头像。`einkctl status` 中的 `codex.scope`、`project`、`working_threads`、`waiting_threads` 和 `pending_questions` 分别给出范围、目录、工作对话数、待答对话数和未答问题数。`last_displayed_codex` 是实屏最近确认的头像。
+
+如需观察本项目的权限请求，可将下列处理器并入项目的 `.codex/hooks.json`，把示例路径换成本仓库中脚本的绝对路径，再到 Codex 的 Hooks 设置中审查并信任。脚本仅在本机保存最近一次检查的会话、轮次和时间。CLI 的 `codex.permission_observed_at` 显示当前所选对话本轮的观察时间。自动审核也会触发权限检查，问号只依据已送达且尚未回答的提问显示。[Codex Hooks](https://learn.chatgpt.com/docs/hooks)
+
+```json
+{
+  "hooks": {
+    "PermissionRequest": [{
+      "hooks": [{
+        "type": "command",
+        "command": "py -3 -I \"C:/your-project/desktop/codex_hook.py\"",
+        "async": true,
+        "timeout": 5
+      }]
+    }]
+  }
+}
+```
+
 ## 查询错误码
 
 两个 CLI 共用一份离线错误码目录。每条记录包含稳定的 `code`、中文说明 `summary` 和处理建议 `action`。在上面创建的 PowerShell 环境中，可以查询单个代码，也可以列出全部代码。

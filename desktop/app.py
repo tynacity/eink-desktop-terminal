@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from app_runtime import (DATA_DIR, DRAFT_FILE, LOG_FILE, EjectWorker, FrameWorker, LoadSamples, RefreshState, Settings,
                          recent_uploads, remember_upload, write_json)
 from codex_events import CodexMonitor
+from codex_hook import permission_observed_at
 from control_commands import edited_settings, settings_record, todo_reply
 from shared_todos import TodoStore
 from todo_editor import TodoEditor
@@ -291,7 +292,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
         agent_row = QHBoxLayout()
-        self.codex_label = label("Codex · 正在连接本机任务", "cardTitle", True)
+        self.codex_label = label("Codex · 正在读取本项目的任务", "cardTitle", True)
         agent_row.addWidget(self.codex_label, 1)
         self.follow_button = button("跟随 Codex 到墨水屏", self.follow_codex)
         self.follow_button.setEnabled(False)
@@ -914,7 +915,14 @@ class MainWindow(QMainWindow):
             snap = self.codex_monitor.latest
             result["codex"] = {"state": snap.state, "thread_id": snap.thread or None,
                                "updated_at": snap.updated_at or None, "source": snap.detail,
-                               "project": str(self.codex_monitor.project)}
+                               "scope": "project", "project": str(self.codex_monitor.project),
+                               "working_threads": snap.working_threads, "waiting_threads": snap.waiting_threads,
+                               "pending_questions": snap.pending_questions, "permission_observed_at": None}
+            try:
+                result["codex"]["permission_observed_at"] = permission_observed_at(
+                    DATA_DIR / "codex-hook.sqlite3", snap.thread, snap.turn_id)
+            except (OSError, sqlite3.Error):
+                result["codex"]["observation_warning"] = describe("CTL-009")
             if snap.code:
                 result["codex"]["warning"] = describe(snap.code)
         return result
@@ -1080,9 +1088,10 @@ class MainWindow(QMainWindow):
         state = backend.CODEX_LABELS[snap.state]
         project = self.codex_monitor.project.name
         source = notice(snap.code, snap.detail) if snap.code else snap.detail
-        detail = f" · {source}" if snap.detail != "本机 Codex 会话" else ""
+        detail = f" · {source}" if snap.detail != "本项目 Codex 主对话" else ""
         self.codex_label.setText(f"Codex · {state}　{project}{detail}")
-        self.codex_label.setToolTip(f"{snap.detail}\n{snap.updated_at}\n{snap.thread}")
+        self.codex_label.setToolTip(f"仅跟随本项目的 Codex 主对话\n工作中 {snap.working_threads} · 等待答复 {snap.waiting_threads}"
+                                   f"\n{snap.detail}\n{snap.updated_at}\n{snap.thread}")
         if self.codex_label.property("previous_state") != (snap.state, snap.code):
             self.log_message(f"Codex · {state} · {source}")
         self.codex_label.setProperty("previous_state", (snap.state, snap.code))

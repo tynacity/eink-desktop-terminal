@@ -462,6 +462,9 @@ class DesktopControlTests(unittest.TestCase):
         render = self.stack.enter_context(patch.object(backend, "render_dashboard", wraps=backend.render_dashboard))
         self.window.settings.refresh = "minute"
         self.window.settings.dashboard_style = "timetable"
+        monitor = SimpleNamespace(project=Path("project"), ready=threading.Event(), latest=Snapshot("working"))
+        monitor.ready.set()
+        self.window.codex_monitor = monitor
         self.window.start_updates()
         self.sender.side_effect = lambda *args, on_payload_start, **kw: (on_payload_start() or 2)
 
@@ -475,6 +478,7 @@ class DesktopControlTests(unittest.TestCase):
         full = self.sender.call_args.args[1]
         self.assertEqual(self.sender.call_args.args[2], "minute_full")
         todo["text"] = "中间版"
+        monitor.latest = Snapshot("confirm")
         tick(1800000080)
         todo.update(text="最终版", done=True)
         tick(1800000095)
@@ -482,8 +486,15 @@ class DesktopControlTests(unittest.TestCase):
         tick(1800000120)
         self.assertEqual(self.sender.call_args.args[2], "minute_partial")
         self.assertEqual(self.sender.call_args.kwargs["previous_crc"], zlib.crc32(full))
+        partial = self.sender.call_args.args[1]
+        self.assertEqual(self.state.last_codex_state, "confirm")
+        self.assertEqual(partial[421*81:], full[421*81:])
+        with Image.open(backend.codex_avatar("confirm")) as avatar:
+            self.assertEqual(Image.frombytes("1", (648, 480), partial).crop((458, 16, 514, 72)).tobytes(),
+                             avatar.convert("1").tobytes())
         self.assertEqual(render.call_args.kwargs["todos"], [{"text": "最终版", "done": True}])
         confirmed = self.state.last_crc32
+        monitor.latest = Snapshot("working")
         self.sender.side_effect = backend.FrameUnconfirmedError("lost DONE")
         tick(1800000180)
         self.assertIsNone(self.window.minute_queue.frame)
@@ -494,6 +505,7 @@ class DesktopControlTests(unittest.TestCase):
         self.sender.side_effect = lambda *args, on_payload_start, **kw: (on_payload_start() or 2)
         tick(1800000300)
         self.assertEqual(self.sender.call_args.args[2], "minute_full")
+        self.assertEqual(self.state.last_codex_state, "working")
         self.assertEqual(self.window.cli_status()["minute_refresh"]["partials"], 0)
 
     def test_pause_during_transmission_waits_for_completion(self):
