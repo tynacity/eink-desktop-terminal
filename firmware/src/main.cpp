@@ -22,8 +22,11 @@ static uint8_t partialCount = 0;
 static uint8_t fastCount = 5;  // First fast request after reboot establishes a full baseline.
 static uint32_t partialUpdatedAt = 0;
 static constexpr uint32_t kPartialIdleMs = 15000;
+static bool minuteValid = false;
+static uint32_t minuteCrc = 0;
+static constexpr uint32_t kMinuteWakeDelayMs = 54000;
 
-enum class Refresh { Full, Fast, Base, Partial };
+enum class Refresh { Full, Fast, Base, Partial, MinuteBase, MinutePartial };
 
 static void sleepPartial() {
     if (!partialActive) return;
@@ -51,7 +54,7 @@ static bool parseNumber(const char *&cursor, uint32_t &value, int base, char sep
 }
 
 static bool parseFrame(const char *line, Refresh &refresh,
-                       uint32_t &id, uint32_t &length, uint32_t &crc) {
+                       uint32_t &id, uint32_t &length, uint32_t &crc, uint32_t &baseCrc) {
     const char *cursor;
     if (strncmp(line, "FRAME ", 6) == 0) {
         refresh = Refresh::Full;
@@ -65,12 +68,23 @@ static bool parseFrame(const char *line, Refresh &refresh,
     } else if (strncmp(line, "PART ", 5) == 0) {
         refresh = Refresh::Partial;
         cursor = line + 5;
+    } else if (strncmp(line, "MBASE ", 6) == 0) {
+        refresh = Refresh::MinuteBase;
+        cursor = line + 6;
+    } else if (strncmp(line, "MPART ", 6) == 0) {
+        refresh = Refresh::MinutePartial;
+        cursor = line + 6;
     } else return false;
     if (!parseNumber(cursor, id, 10, ' ') ||
-        !parseNumber(cursor, length, 10, ' ') || strlen(cursor) != 8) return false;
+        !parseNumber(cursor, length, 10, ' ')) return false;
+    if (refresh == Refresh::MinutePartial) {
+        if (strlen(cursor) != 17 || cursor[8] != ' ' ||
+            strspn(cursor, "0123456789abcdefABCDEF") != 8 || !parseNumber(cursor, crc, 16, ' ')) return false;
+    }
+    if (strlen(cursor) != 8) return false;
     for (unsigned i = 0; i < 8; ++i)
         if (!isxdigit(static_cast<unsigned char>(cursor[i]))) return false;
-    return parseNumber(cursor, crc, 16, '\0');
+    return parseNumber(cursor, refresh == Refresh::MinutePartial ? baseCrc : crc, 16, '\0');
 }
 
 static uint32_t frameCrc32() {
@@ -112,11 +126,12 @@ static void receiveFrame(uint32_t id, uint32_t expectedCrc, Refresh refresh) {
     Serial.printf("RECEIVED %lu\n", static_cast<unsigned long>(id));
     const uint32_t displayStarted = millis();
     if (refresh != Refresh::Partial) sleepPartial();
+    minuteValid = false;
     if (refresh == Refresh::Fast && fastCount >= 5) refresh = Refresh::Full;
     SPI.beginTransaction(SPISettings(10000000, MSBFIRST, SPI_MODE0));
     const char *mode;
-    if (refresh == Refresh::Base) {
-        mode = "BASE";
+    if (refresh == Refresh::Base || refresh == Refresh::MinuteBase) {
+        mode = refresh == Refresh::MinuteBase ? "MINUTE_FULL" : "BASE";
         EPD_Init();
         EPD_SetRAMValue_BaseMap(frame);
         EPD_Init_Part();
@@ -125,6 +140,17 @@ static void receiveFrame(uint32_t id, uint32_t expectedCrc, Refresh refresh) {
         partialCount = 0;
         fastCount = 5;  // A subsequent fast session will start with a full refresh.
         partialUpdatedAt = millis();
+        minuteValid = refresh == Refresh::MinuteBase;
+        minuteCrc = expectedCrc;
+    } else if (refresh == Refresh::MinutePartial) {
+        mode = "WAKE_PART";
+        EPD_Init_Part();
+        EPD_Dis_PartAll(frame, previousFrame);
+        EPD_DeepSleep();
+        memcpy(previousFrame, frame, kFrameBytes);
+        partialUpdatedAt = millis();
+        minuteCrc = expectedCrc;
+        minuteValid = ++partialCount < 5;
     } else if (refresh == Refresh::Partial) {
         mode = "PART";
         EPD_Dis_PartAll(frame, previousFrame);
@@ -168,17 +194,26 @@ static void handleCommand() {
     }
     if (strcmp(command, "SLEEP") == 0) {
         sleepPartial();
+        minuteValid = false;
         Serial.println("SLEEPING");
         return;
     }
-    uint32_t id, length, crc;
+    if (strcmp(command, "MINUTE?") == 0) {
+        Serial.println("MINUTE EINK1 WAKE 5");
+        return;
+    }
+    uint32_t id, length, crc, baseCrc = 0;
     Refresh refresh;
-    if (!parseFrame(command, refresh, id, length, crc)) {
+    if (!parseFrame(command, refresh, id, length, crc, baseCrc)) {
         Serial.println("ERR HEADER");
     } else if (length != kFrameBytes) {
         Serial.printf("ERR LENGTH %lu\n", static_cast<unsigned long>(id));
     } else if (refresh == Refresh::Partial && !partialActive) {
         Serial.printf("ERR BASE %lu\n", static_cast<unsigned long>(id));
+    } else if (refresh == Refresh::MinutePartial && (!minuteValid || baseCrc != minuteCrc)) {
+        Serial.printf("ERR BASE %lu\n", static_cast<unsigned long>(id));
+    } else if (refresh == Refresh::MinutePartial && (partialActive || millis() - partialUpdatedAt < kMinuteWakeDelayMs)) {
+        Serial.printf("ERR INTERVAL %lu\n", static_cast<unsigned long>(id));
     } else {
         receiveFrame(id, crc, refresh);
     }

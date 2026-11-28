@@ -8,7 +8,7 @@ from shared_todos import add_todo_commands
 
 OPTIONS = {
     "port": {}, "baudrate": {"type": int, "choices": (115200, 460800)},
-    "refresh": {"choices": ("fast", "full")}, "interval": {"type": int},
+    "refresh": {"choices": ("fast", "full", "minute")}, "interval": {"type": int},
     "title": {}, "subtitle": {}, "note": {},
     "dashboard_style": {"choices": ("classic", "minimal", "cards", "timetable")},
     "dashboard_font_size": {"type": int},

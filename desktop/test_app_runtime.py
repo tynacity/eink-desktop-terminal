@@ -60,6 +60,23 @@ class DesktopRuntimeTests(unittest.TestCase):
         self.assertFalse((self.folder / "confirmed.png").exists())
         self.assertEqual(self.state.remaining(), 0)
 
+    def test_only_confirmed_full_consumes_the_samples_it_displayed(self):
+        samples = LoadSamples()
+        samples.minute_sampling = True
+        with patch.object(backend, "collect_status", side_effect=[
+                {"cpu": 60, "gpu": None}, {"cpu": 90, "gpu": 12}, {"cpu": 90, "gpu": 33}]):
+            samples.run()
+            samples.include_cycle({"cpu": None, "gpu": None})  # Partial or failed transfer.
+            samples.run()
+            status = {"cpu": None, "gpu": None}
+            sent = samples.include_cycle(status)
+            self.assertEqual((status["cpu_avg"], status["cpu_peak"], status["gpu_peak"]), (75, 90, 12))
+            samples.run()  # Arrives while the panel is drawing the full frame.
+            samples.finish_cycle(sent)
+        following = {"cpu": 20, "gpu": None}
+        samples.include_cycle(following)
+        self.assertEqual((following["cpu_avg"], following["cpu_peak"], following["gpu_avg"]), (55, 90, 33))
+
     def test_confirmed_frame_is_saved_and_cooldown_survives_restart(self):
         def send(port, payload, mode, baud, on_payload_start, should_abort=None):
             self.assertEqual(port, "COM9")

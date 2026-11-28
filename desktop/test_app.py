@@ -455,6 +455,47 @@ class DesktopControlTests(unittest.TestCase):
                              ("in_class", "模型制作"))
             self.assertEqual([(r["text"], r["done"]) for r in view["todos"]], [("带材料", True), ("整理笔记", False)])
 
+    def test_minute_home_coalesces_edits_and_recovers_a_lost_receipt(self):
+        clock = self.stack.enter_context(patch("app.time.time", return_value=1800000017))
+        todo = {"text": "第一版", "done": False}
+        self.stack.enter_context(patch("app_runtime.load_timetable", return_value={"state": "free", "todos": [todo]}))
+        render = self.stack.enter_context(patch.object(backend, "render_dashboard", wraps=backend.render_dashboard))
+        self.window.settings.refresh = "minute"
+        self.window.settings.dashboard_style = "timetable"
+        self.window.start_updates()
+        self.sender.side_effect = lambda *args, on_payload_start, **kw: (on_payload_start() or 2)
+
+        def tick(stamp):
+            clock.return_value = stamp
+            self.window.tick()
+            self.pump_until(lambda: self.window.worker is None)
+
+        self.sender.assert_not_called()
+        tick(1800000060)
+        full = self.sender.call_args.args[1]
+        self.assertEqual(self.sender.call_args.args[2], "minute_full")
+        todo["text"] = "中间版"
+        tick(1800000080)
+        todo.update(text="最终版", done=True)
+        tick(1800000095)
+        self.assertEqual(self.sender.call_count, 1)
+        tick(1800000120)
+        self.assertEqual(self.sender.call_args.args[2], "minute_partial")
+        self.assertEqual(self.sender.call_args.kwargs["previous_crc"], zlib.crc32(full))
+        self.assertEqual(render.call_args.kwargs["todos"], [{"text": "最终版", "done": True}])
+        confirmed = self.state.last_crc32
+        self.sender.side_effect = backend.FrameUnconfirmedError("lost DONE")
+        tick(1800000180)
+        self.assertIsNone(self.window.minute_queue.frame)
+        self.assertEqual(self.state.last_crc32, confirmed)
+        tick(1800000240)
+        self.assertEqual(self.sender.call_count, 3)
+        self.state.deadline = time.monotonic()
+        self.sender.side_effect = lambda *args, on_payload_start, **kw: (on_payload_start() or 2)
+        tick(1800000300)
+        self.assertEqual(self.sender.call_args.args[2], "minute_full")
+        self.assertEqual(self.window.cli_status()["minute_refresh"]["partials"], 0)
+
     def test_pause_during_transmission_waits_for_completion(self):
         started = threading.Event()
         release = threading.Event()

@@ -30,6 +30,7 @@ from shared_todos import TodoStore
 from todo_editor import TodoEditor
 from einkctl import listen_for_controls, listen_for_pushes, listen_for_status, status_snapshot, worker_reply
 from image_processing import image_frame, load_image
+from minute_refresh import MinuteQueue
 from windows_integration import WindowsEvents, login_startup_enabled, set_login_startup
 import main as backend
 from terminal_errors import code_for, describe, notice, tagged
@@ -171,6 +172,7 @@ class MainWindow(QMainWindow):
         self.refresh_state = RefreshState()
         self.codex_monitor = None
         self.load_samples = None
+        self.minute_queue = None
         self.automatic = False
         self.worker = None
         self.push_reply = None
@@ -588,18 +590,24 @@ class MainWindow(QMainWindow):
         self.refresh_combo = QComboBox()
         self.refresh_combo.addItem("快刷 · 固件定期自动全刷清理", "fast")
         self.refresh_combo.addItem("普通全刷", "full")
+        self.refresh_combo.addItem("首页每分钟更新 · 五次局刷后全刷", "minute")
         form.addRow("刷新方式", self.refresh_combo)
         self.interval_input = QSpinBox()
         self.interval_input.setRange(180, 86400)
         self.interval_input.setSingleStep(60)
         self.interval_input.setSuffix(" 秒")
-        form.addRow("完成后等待", self.interval_input)
+        interval_label = QLabel()
+        def interval_caption():
+            interval_label.setText("全刷间隔" if self.refresh_combo.currentData() == "minute" else "完成后等待")
+        self.refresh_combo.currentIndexChanged.connect(interval_caption)
+        interval_caption()
+        form.addRow(interval_label, self.interval_input)
         self.baud_combo = QComboBox()
         self.baud_combo.addItem("460800 · 当前固件", 460800)
         self.baud_combo.addItem("115200 · 旧版固件", 115200)
         form.addRow("串口速率", self.baud_combo)
         inner.addLayout(form)
-        inner.addWidget(label("USB 拔出后保留屏幕画面；插回后自动恢复。持续更新采用至少 180 秒的等待间隔。", "caption", True))
+        inner.addWidget(label("分钟更新用于课表首页。时钟、待办和状态在整分钟更新，性能栏随全刷更新。", "caption", True))
         layout.addWidget(device_card)
         behavior_card, inner = card("程序行为")
         self.tray_check = QCheckBox("关闭窗口时留在系统托盘，后台继续运行")
@@ -725,6 +733,8 @@ class MainWindow(QMainWindow):
         self.check_ejected_port(port)
 
     def check_ejected_port(self, port):
+        if port != self.connected_port:
+            self.minute_queue = None
         self.connected_port = port
         if self.removal == "safe_to_unplug" and port != self.ejected_port:
             self.removal = "eject_unconfirmed"
@@ -894,8 +904,8 @@ class MainWindow(QMainWindow):
     def cli_status(self):
         result = status_snapshot(self.settings, self.refresh_state, "panel", busy=self.cli_busy(),
                                  owns_transport=self.transport_lock is not None)
-        result.update(self.schedule_status())
         self.check_ejected_port(result["port"])
+        result.update(self.schedule_status())
         if self.removal:
             result.update(status=self.removal, safe_to_unplug=self.removal == "safe_to_unplug")
         if self.last_issue:
@@ -910,8 +920,11 @@ class MainWindow(QMainWindow):
         return result
 
     def schedule_status(self):
+        queue = self.minute_queue
         return {"content": self.settings.content, "dashboard_style": self.settings.dashboard_style,
                 "automatic": self.automatic,
+                "minute_refresh": ({"partials": queue.partials, "last_mode": queue.last_mode,
+                                    "next_tick_in_s": 60 - int(time.time()) % 60} if queue else None),
                 "pending": self.pending_kind or None, "in_flight": bool(self.worker and self.worker.send),
                 "stopping": self.stopping, "handover_pending": self.external_stop_pending}
 
@@ -1021,6 +1034,9 @@ class MainWindow(QMainWindow):
                 reply({"status": "busy", "reason": "initializing", "message": "Loading Codex status."})
                 return
             if cmd == "refresh":
+                if self.minute_queue:
+                    reply({"status": "accepted", "action": "refresh", **self.schedule_status()})
+                    return
                 remaining = self.refresh_state.remaining()
                 if remaining:
                     reply({"status": "cooldown", "retry_after_s": remaining})
@@ -1189,7 +1205,10 @@ class MainWindow(QMainWindow):
         content = "电脑状态页" if self.settings.content == "status" else "自定义图片"
         if self.settings.content == "status" and self.settings.dashboard_style == "timetable":
             content = "课表总览"
-        self.summary.setText(f"{content}\n{mode} · 完成后等待 {self.settings.interval} 秒")
+        if self.settings.refresh == "minute" and content == "课表总览":
+            self.summary.setText(f"{content}\n每分钟更新 · 全刷至少间隔 {self.settings.interval} 秒")
+        else:
+            self.summary.setText(f"{content}\n{mode} · 完成后等待 {self.settings.interval} 秒")
         self.content_label.setText(content)
 
     def log_message(self, message):
@@ -1367,6 +1386,7 @@ class MainWindow(QMainWindow):
         if not self.system_pauses:
             self.resume_automatic = self.automatic
         self.system_pauses.add(reason)
+        self.minute_queue = None
         if self.eject_worker:
             self.eject_worker.suspended = True
         elif self.removal == "ejecting":
@@ -1411,12 +1431,18 @@ class MainWindow(QMainWindow):
         self.log_message(self.notice.text())
         self.tick()
 
-    def launch_worker(self, send, payload=None, settings_override=None):
+    def launch_worker(self, send, payload=None, settings_override=None, minute_queue=None):
         self.stopping = False
         self.worker = FrameWorker(replace(settings_override or self.settings), self.refresh_state, send, self, payload=payload)
         self.worker.todo_store = self.todo_store
         self.worker.codex_monitor = self.codex_monitor
         self.worker.load_samples = self.load_samples
+        if send:
+            if minute_queue:
+                self.worker.minute_queue = minute_queue
+                self.worker.minute_slot = minute_queue.slot
+            else:
+                self.minute_queue = None
         self.worker.log.connect(self.log_message)
         self.worker.phase.connect(self.activity.setText)
         self.worker.prepared.connect(self.show_preview)
@@ -1447,6 +1473,8 @@ class MainWindow(QMainWindow):
 
     def handle_result(self, kind, message, elapsed):
         self.last_result = kind
+        if self.worker.lost_base and self.worker.minute_queue is self.minute_queue:
+            self.minute_queue = None
         if self.removal == "ejecting" and kind == "unconfirmed":
             self.finish_eject(tagged(RuntimeError(message), self.worker.issue_code or "FRAME-001"))
         if self.preview_reply is not None:
@@ -1520,17 +1548,29 @@ class MainWindow(QMainWindow):
             self.stop_updates()
             return
         remaining = self.refresh_state.remaining()
+        wall = time.time()
+        minute = (self.automatic and self.settings.refresh == "minute" and self.settings.content == "status"
+                  and self.settings.dashboard_style == "timetable" and not self.removal and not self.quitting)
+        if not minute:
+            self.minute_queue = None
+        elif self.minute_queue is None:
+            self.minute_queue = MinuteQueue(wall)
+        queue = self.minute_queue
+        due = queue.due(wall) if queue else False
         source_ready = (self.settings.content != "status" or self.codex_monitor is None
                         or self.codex_monitor.ready.is_set())
-        if (self.load_samples and self.automatic and remaining and self.worker is None and not self.quitting
+        if (self.load_samples and self.automatic and (minute or (remaining and self.worker is None)) and not self.quitting
                 and self.settings.dashboard_style == "timetable" and self.settings.show_metrics):
-            self.load_samples.sample_if_due()
-        if self.worker is None and not self.removal and not self.quitting and not remaining and source_ready:
-            if self.pending_kind:
+            self.load_samples.sample_if_due(minute=minute)
+        if self.worker is None and not self.removal and not self.quitting and source_ready:
+            if queue and due and (queue.frame is not None or not remaining) and time.monotonic() >= self.retry_at:
+                self.pending_kind, self.pending_payload = "", None
+                self.launch_worker(True, minute_queue=queue)
+            elif not queue and not remaining and self.pending_kind:
                 payload = self.pending_payload
                 self.pending_kind, self.pending_payload = "", None
                 self.launch_worker(True, payload)
-            elif self.automatic and time.monotonic() >= self.retry_at:
+            elif not queue and not remaining and self.automatic and time.monotonic() >= self.retry_at:
                 self.launch_worker(True)
         if self.worker is None:
             if self.pending_kind:
@@ -1541,7 +1581,10 @@ class MainWindow(QMainWindow):
             else:
                 self.activity.setText({"error": "发生错误 · 已暂停", "unconfirmed": "结果未确认 · 已暂停",
                                        "waiting": "本次未刷新 · 已暂停"}.get(self.last_result, "更新已暂停"))
-        self.countdown.setText(f"下次可刷新：{remaining} 秒后" if remaining else "等待间隔已结束，可刷新")
+        if queue and (queue.frame is not None or not remaining):
+            self.countdown.setText(f"下一整分钟还有 {60 - int(wall) % 60} 秒 · 已局刷 {queue.partials}/5 次")
+        else:
+            self.countdown.setText(f"下次可刷新：{remaining} 秒后" if remaining else "等待间隔已结束，可刷新")
         stamp = self.refresh_state.last_confirmed
         self.confirmed_label.setText(f"{stamp}\n耗时 {self.refresh_state.last_elapsed:.2f} 秒 · 本次已更新 {self.update_count} 次" if stamp else "尚无控制台刷新记录")
         self.refresh_controls()

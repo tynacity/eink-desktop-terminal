@@ -147,6 +147,28 @@ class ConnectionTests(unittest.TestCase):
             with self.assertRaises(main.FrameUnconfirmedError):
                 main.send_frame("COM3", b"\xff" * main.FRAME_BYTES)
 
+    def test_minute_query_recovers_boot_noise_and_binds_the_previous_crc(self):
+        import zlib
+        frame = bytes(main.FRAME_BYTES)
+        crc = f"{zlib.crc32(frame):08X}"
+        device = MagicMock()
+        device.write.side_effect = len
+        device.readline.side_effect = [line.encode() + b"\n" for line in (
+            main.READY, "ERR HEADER", main.READY, main.MINUTE_CAPABILITIES, "SEND 42", f"DONE 42 {crc}")]
+        with patch.object(main.serial, "Serial", return_value=device), patch.object(main.secrets, "randbits", return_value=42), redirect_stdout(StringIO()):
+            main.send_frame("COM3", frame, "minute_partial", previous_crc=0x12345678)
+        headers = [args[0] for args, _ in device.write.call_args_list if args[0].startswith(b"MPART ")]
+        self.assertEqual(headers, [f"MPART 42 38880 {crc} 12345678\n".encode()])
+
+    def test_legacy_firmware_rejects_minute_mode_before_any_frame(self):
+        device = MagicMock()
+        device.readline.side_effect = [line.encode() + b"\n" for line in (
+            main.READY, "ERR HEADER", main.READY, "ERR HEADER")]
+        with patch.object(main.serial, "Serial", return_value=device), redirect_stdout(StringIO()), self.assertRaises(RuntimeError) as result:
+            main.send_frame("COM3", bytes(main.FRAME_BYTES), "minute_full")
+        self.assertEqual(result.exception.code, "EPD-011")
+        self.assertFalse(any(args[0].startswith(b"MBASE ") for args, _ in device.write.call_args_list))
+
     def test_system_interrupt_stops_remaining_payload_and_reports_unknown(self):
         device = MagicMock()
         chunks = []

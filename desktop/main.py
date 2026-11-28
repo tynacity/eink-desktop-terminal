@@ -27,7 +27,9 @@ FRAME_BYTES = WIDTH * HEIGHT // 8
 BAUDRATE = 460800
 READY = f"READY EINK1 {WIDTH} {HEIGHT} {FRAME_BYTES}"
 CAPABILITIES = "CAPS EINK1 FAST BASE PART SLEEP"
-REFRESH_COMMANDS = {"full": "FRAME", "fast": "FAST", "base": "BASE", "partial": "PART"}
+MINUTE_CAPABILITIES = "MINUTE EINK1 WAKE 5"
+REFRESH_COMMANDS = {"full": "FRAME", "fast": "FAST", "base": "BASE", "partial": "PART",
+                    "minute_full": "MBASE", "minute_partial": "MPART"}
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 OUTPUT = APP_DIR / "output" / "dashboard.png"
 FONT = Path("C:/Windows/Fonts/msyh.ttc")
@@ -277,7 +279,9 @@ def wait_for_line(device, expected, timeout, should_abort=None):
                     and parts[2].isdigit() and parts[2] != expected.split()[1]):
                 continue
             code = {"HEADER": "EPD-004", "LENGTH": "EPD-005", "CRC": "EPD-006",
-                    "TIMEOUT": "EPD-007", "BASE": "EPD-008"}.get(parts[1] if len(parts) > 1 else "")
+                    "TIMEOUT": "EPD-007", "BASE": "EPD-008", "INTERVAL": "CTL-002"}.get(parts[1] if len(parts) > 1 else "")
+            if expected == MINUTE_CAPABILITIES and code == "EPD-004":
+                code = "EPD-011"
             if parts[:2] == ["[ERROR]", "BUSY"]:
                 code = "EPD-009"
             raise tagged(RuntimeError(f"Device rejected the frame: {line}"), code or "EPD-010")
@@ -329,11 +333,12 @@ def sleep_display(port_name, baudrate):
 
 
 def send_frame(port_name, payload, refresh="full", baudrate=BAUDRATE, on_payload_start=None,
-               should_abort=None):
+               should_abort=None, previous_crc=None, before_header=None):
     if len(payload) != FRAME_BYTES:
         raise ValueError(f"Expected {FRAME_BYTES} payload bytes.")
     if refresh not in REFRESH_COMMANDS:
         raise ValueError(f"Unknown refresh mode: {refresh}")
+    suffix = f" {previous_crc:08X}" if refresh == "minute_partial" else ""
     require_transfers_enabled()
     frame_id = secrets.randbits(32)
     crc = zlib.crc32(payload)
@@ -342,12 +347,25 @@ def send_frame(port_name, payload, refresh="full", baudrate=BAUDRATE, on_payload
     try:
         device.open()
         handshake(device)
-        if refresh != "full":
+        if refresh in ("minute_full", "minute_partial"):
+            device.write(b"MINUTE?\n")
+            try:
+                wait_for_line(device, MINUTE_CAPABILITIES, 3)
+            except RuntimeError as error:
+                if code_for(error) != "EPD-011":
+                    raise
+                # The boot READY can precede a leftover ERR HEADER. Ask again after our own HELLO.
+                handshake(device)
+                device.write(b"MINUTE?\n")
+                wait_for_line(device, MINUTE_CAPABILITIES, 3)
+        elif refresh != "full":
             device.write(b"CAPS\n")
             wait_for_line(device, CAPABILITIES, 3)
         command = REFRESH_COMMANDS[refresh]
         require_transfers_enabled()
-        device.write(f"{command} {frame_id} {len(payload)} {crc:08X}\n".encode("ascii"))
+        if before_header is not None:
+            before_header()
+        device.write(f"{command} {frame_id} {len(payload)} {crc:08X}{suffix}\n".encode("ascii"))
         wait_for_line(device, f"SEND {frame_id}", 3)
         started = time.monotonic()
         if on_payload_start is not None:

@@ -1,6 +1,6 @@
 """Desktop settings and one serial worker, sharing the tested EINK1 transport."""
 
-from collections import deque
+from collections import Counter, deque
 from contextlib import redirect_stdout
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta, timezone
@@ -97,7 +97,7 @@ class Settings:
             raise ValueError("更新间隔应在 180～86400 秒之间。")
         if type(self.baudrate) is not int or self.baudrate not in (115200, 460800):
             raise ValueError("串口速率不受支持。")
-        if self.refresh not in ("full", "fast") or self.content not in ("status", "image"):
+        if self.refresh not in OPTIONS["refresh"]["choices"] or self.content not in ("status", "image"):
             raise ValueError("画面或刷新类型不受支持。")
         if not isinstance(self.port, str) or not self.port.strip():
             raise ValueError("请选择串口。")
@@ -274,11 +274,18 @@ class LoadSamples(QThread):
         self.history = deque(maxlen=86400 // self.spacing + 1)
         self.lock = threading.Lock()
         self.next_sample = 0
+        self.minute_sampling = False
+        self.cycle = {name: Counter() for name in ("cpu", "gpu")}
 
-    def sample_if_due(self):
+    def sample_if_due(self, minute=False):
+        with self.lock:
+            if minute and not self.minute_sampling:
+                for counts in self.cycle.values():
+                    counts.clear()
+            self.minute_sampling = minute
         now = time.monotonic()
         if now >= self.next_sample and not self.isRunning():
-            self.next_sample = now + self.spacing
+            self.next_sample = now + (5 if minute else self.spacing)
             self.start()
 
     def run(self):
@@ -288,6 +295,29 @@ class LoadSamples(QThread):
             return
         with self.lock:
             self.history.append((time.monotonic(), sample["cpu"], sample["gpu"]))
+            if self.minute_sampling:
+                self.add_to_cycle(sample)
+
+    def add_to_cycle(self, sample):
+        for name, counts in self.cycle.items():
+            if sample.get(name) is not None:
+                counts[sample[name]] += 1
+
+    def include_cycle(self, snapshot):
+        with self.lock:
+            self.add_to_cycle(snapshot)
+            captured = {name: counts.copy() for name, counts in self.cycle.items()}
+        for name, counts in captured.items():
+            if counts:
+                snapshot[name + "_avg"] = sum(value * count for value, count in counts.items()) / counts.total()
+                snapshot[name + "_peak"] = max(counts)
+        return captured
+
+    def finish_cycle(self, captured):
+        # Subtract only readings represented on this confirmed full frame.
+        with self.lock:
+            for name, counts in captured.items():
+                self.cycle[name] -= counts
 
     def include_in(self, snapshot, interval):
         cutoff = time.monotonic() - interval
@@ -322,12 +352,26 @@ class FrameWorker(QThread):
         self.issue_code = None
         self.retry_delay = backend.RECONNECT_DELAY
         self.system_interrupted = threading.Event()
+        self.minute_queue = None
+        self.minute_slot = None
+        self.lost_base = False
 
     def begin_payload(self):
         with self.refresh_state.lock:
             if self.system_interrupted.is_set():
                 raise RuntimeError("系统暂停，已取消本次发送。")
             self.refresh_state.hold(self.settings.interval + 35)
+
+    def check_minute_slot(self):
+        # At 115200 the previous full transfer can finish several seconds into its minute.
+        last_ack = self.minute_queue.last_ack
+        while last_ack is not None and time.monotonic() - last_ack < 54.1:
+            if time.monotonic() - last_ack < 44 or self.isInterruptionRequested():
+                break
+            time.sleep(0.1)
+        if (self.isInterruptionRequested() or int(time.time() // 60) != self.minute_slot
+                or (last_ack is not None and time.monotonic() - last_ack < 54)):
+            raise tagged(RuntimeError("等待下一整分钟。"), "CTL-002")
 
     def interrupt_for_system(self):
         with self.refresh_state.lock:
@@ -340,10 +384,17 @@ class FrameWorker(QThread):
 
     def run(self):
         settings = self.settings
+        queue = self.minute_queue
+        mode = "full" if settings.refresh == "minute" else settings.refresh
+        cycle = None
+        layout = None
+        transport_options = {}
         try:
             with redirect_stdout(LogStream(self.log.emit)):
                 port = backend.resolve_port(settings.port) if self.send else None
                 self.port = port
+                if queue and queue.frame is not None and port != queue.layout[0]:
+                    raise tagged(RuntimeError("设备已切换，等待重新全刷。"), "EPD-008")
                 self.phase.emit("正在生成画面")
                 status = None
                 if self.payload is not None:
@@ -360,11 +411,16 @@ class FrameWorker(QThread):
                         return
                 else:
                     status = backend.collect_status()
-                    captured_at = datetime.now(timezone(timedelta(hours=8)))
+                    zone = timezone(timedelta(hours=8))
+                    captured_at = (datetime.fromtimestamp(self.minute_slot * 60, zone) if queue
+                                   else datetime.now(zone))
                     timetable = None
                     if settings.dashboard_style == "timetable":
                         if settings.show_metrics and self.load_samples:
-                            self.load_samples.include_in(status, settings.interval)
+                            if queue:
+                                cycle = self.load_samples.include_cycle(status)
+                            else:
+                                self.load_samples.include_in(status, settings.interval)
                         try:
                             timetable = load_timetable(captured_at)
                         except subprocess.TimeoutExpired as error:
@@ -403,6 +459,17 @@ class FrameWorker(QThread):
                         self.fail("waiting", "AGENDA-003", error)
                         return
                     self.payload = backend.encode_image(image)
+                    if queue:
+                        layout = (port, captured_at.date(), timetable["state"], bool(todos), settings.dark_header,
+                                  settings.dashboard_border, settings.dashboard_font_size, settings.show_metrics)
+                        mode, self.payload = queue.plan(self.payload, layout, time.monotonic(), settings.interval)
+                        if mode in ("unchanged", "wait_full") or int(time.time() // 60) != self.minute_slot:
+                            self.result.emit("deferred", {"unchanged": "画面没有变化。", "wait_full": "画面变化较大，等待全刷。"}
+                                             .get(mode, "已跳过上一分钟的画面。"), 0)
+                            return
+                        if mode == "minute_partial":
+                            transport_options["previous_crc"] = zlib.crc32(queue.frame)
+                        transport_options["before_header"] = self.check_minute_slot
                 backend.save_preview(self.payload, DRAFT_FILE)
                 self.prepared.emit(self.payload, status)
                 if not self.send or self.isInterruptionRequested():
@@ -410,13 +477,18 @@ class FrameWorker(QThread):
                     return
                 self.phase.emit(f"正在刷新 · {port}")
                 elapsed = backend.send_frame(
-                    port, self.payload, settings.refresh, settings.baudrate,
+                    port, self.payload, mode, settings.baudrate,
                     on_payload_start=self.begin_payload, should_abort=self.system_interrupted.is_set,
+                    **transport_options,
                 )
                 with self.refresh_state.lock:
                     if self.system_interrupted.is_set():
                         raise backend.FrameUnconfirmedError("系统中断期间的刷新不标记为成功。")
                     message = f"{port} 刷新完成 · {elapsed:.2f} 秒"
+                    if queue:
+                        queue.confirm(mode, self.payload, layout, time.monotonic())
+                        if mode == "minute_full" and cycle is not None:
+                            self.load_samples.finish_cycle(cycle)
                     try:
                         self.refresh_state.hold(settings.interval, confirmed=True, elapsed=elapsed,
                                                 crc32=f"{zlib.crc32(self.payload):08X}", codex_state=self.rendered_codex)
@@ -426,15 +498,20 @@ class FrameWorker(QThread):
                         message += " · " + notice(self.issue_code, error)
                 self.result.emit("confirmed", message, elapsed)
         except backend.FrameUnconfirmedError as error:
+            self.lost_base = True
             try:
                 self.refresh_state.hold(settings.interval)
             except OSError as storage_error:
                 self.log.emit(notice(code_for(storage_error, "STORE-005"), storage_error))
             self.fail("unconfirmed", code_for(error, "FRAME-001"), f"画面结果未确认，等待完整刷新间隔。{error}")
         except (backend.serial.SerialException, TimeoutError) as error:
+            self.lost_base = True
             self.fail("waiting", code_for(error, "USB-003"), error)
         except Exception as error:
-            if self.system_interrupted.is_set():
+            if queue and code_for(error, "") in ("EPD-008", "CTL-002"):
+                self.lost_base = code_for(error, "") == "EPD-008"
+                self.fail("waiting", code_for(error, ""), error)
+            elif self.system_interrupted.is_set():
                 self.fail("suspended", "CTL-007", error)
             else:
                 default = "STORE-005" if isinstance(error, OSError) else "SYS-001"
