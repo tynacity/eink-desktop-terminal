@@ -1,5 +1,6 @@
 """Desktop settings and one serial worker, sharing the tested EINK1 transport."""
 
+from collections import deque
 from contextlib import redirect_stdout
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta, timezone
@@ -225,6 +226,8 @@ def load_timetable(captured_at):
     if not isinstance(record, dict) or record.get("state") not in (
             "not_configured", "unrecorded", "in_class", "break", "free", "ended"):
         raise ValueError("课表 CLI 返回的状态无效")
+    if record["state"] == "ended" and not record.get("end_date"):
+        raise ValueError("课表缺少结课日期")
     return record
 
 
@@ -262,6 +265,43 @@ class EjectWorker(QThread):
             self.error = error
 
 
+class LoadSamples(QThread):
+    """Sample between frames so the average and peak describe the display interval."""
+    spacing = 15
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.history = deque(maxlen=86400 // self.spacing + 1)
+        self.lock = threading.Lock()
+        self.next_sample = 0
+
+    def sample_if_due(self):
+        now = time.monotonic()
+        if now >= self.next_sample and not self.isRunning():
+            self.next_sample = now + self.spacing
+            self.start()
+
+    def run(self):
+        try:
+            sample = backend.collect_status()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return
+        with self.lock:
+            self.history.append((time.monotonic(), sample["cpu"], sample["gpu"]))
+
+    def include_in(self, snapshot, interval):
+        cutoff = time.monotonic() - interval
+        with self.lock:
+            recent = [row for row in self.history if row[0] >= cutoff]
+        for column, name in ((1, "cpu"), (2, "gpu")):
+            current = snapshot.get(name)
+            values = [row[column] for row in recent if row[column] is not None]
+            if current is not None and values:
+                values.append(current)
+                snapshot[name + "_avg"] = sum(values) / len(values)
+                snapshot[name + "_peak"] = max(values)
+
+
 class FrameWorker(QThread):
     log = Signal(str)
     phase = Signal(str)
@@ -276,6 +316,7 @@ class FrameWorker(QThread):
         self.port = None
         self.payload = payload
         self.codex_monitor = None
+        self.load_samples = None
         self.todo_store = TodoStore()
         self.rendered_codex = None
         self.issue_code = None
@@ -322,6 +363,8 @@ class FrameWorker(QThread):
                     captured_at = datetime.now(timezone(timedelta(hours=8)))
                     timetable = None
                     if settings.dashboard_style == "timetable":
+                        if settings.show_metrics and self.load_samples:
+                            self.load_samples.include_in(status, settings.interval)
                         try:
                             timetable = load_timetable(captured_at)
                         except subprocess.TimeoutExpired as error:

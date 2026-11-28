@@ -119,7 +119,7 @@ def run():
         summary = screen_record(table, moment) if args.command == "screen" or not table else table.status(moment)
         if args.command == "screen":
             summary["todos"] = TodoStore(path.parent).list()
-        return {**summary, **personal_summary(summary, events, moment)}
+        return {**summary, **personal_summary(summary, events, moment, include_agenda=args.command == "screen")}
 
     def daily(day):
         record = day_record(table, day) if table else {"date": day.isoformat(), "weekday": WEEKDAYS[day.weekday()],

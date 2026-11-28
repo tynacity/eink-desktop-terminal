@@ -128,7 +128,7 @@ def event_times(item):
     return date_text, clock
 
 
-def personal_summary(course_status, events, moment):
+def personal_summary(course_status, events, moment, *, include_agenda=False):
     """Choose a headline and a separate reminder from unfinished personal items."""
     stamp = local_stamp(moment.isoformat())
     relevant = [(item, phase(item, stamp)) for item in events]
@@ -148,6 +148,9 @@ def personal_summary(course_status, events, moment):
     choices = [pair for pair in relevant if pair != featured]
     note = next((pair for pair in choices if pair[1] in ("overdue", "due")), choices[0] if choices else None)
     result = {}
+    if include_agenda:
+        overdue = [pair for pair in relevant if pair[1] == "overdue"][:1]
+        result["agenda_events"] = [item for item, _ in overdue + future[:4]]
     for key, chosen in (("featured_event", featured), ("event_note", note)):
         if chosen:
             item, state = chosen

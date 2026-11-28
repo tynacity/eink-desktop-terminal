@@ -32,6 +32,9 @@ class TimetableTests(unittest.TestCase):
         self.assertEqual([(row["date"], row["room"], row["cancelled"]) for row in early["lessons"]],
                          [("2026-12-01", "B", True), ("2026-12-02", "C", False)])
         self.assertEqual(early["next"]["date"], "2026-12-02")
+        self.assertEqual([(x["date"], x["room"]) for x in early["upcoming_lessons"]],
+                         [("2026-12-02", "C"), ("2026-12-08", "A"),
+                          ("2026-12-08", "B"), ("2026-12-15", "A")])
         recess = screen_record(table, datetime.fromisoformat("2026-12-02T01:50+00:00"))
         self.assertEqual((recess["state"], recess["current"]["room"], recess["resume_at"], recess["today_count"]),
                          ("in_class", "C", None, 1))

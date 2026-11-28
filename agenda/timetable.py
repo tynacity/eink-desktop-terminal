@@ -297,9 +297,12 @@ def screen_record(table, moment):
     monday = anchor - timedelta(days=anchor.weekday())
     sunday = monday + timedelta(days=6)
     week = table.week_number(anchor)
+    now = (day, moment.strftime("%H:%M"))
+    upcoming = [item for item in table.lessons if not item.cancelled and (item.date, item.start) > now]
     return {**status, "end_date": table.end_date.isoformat(), "week": week,
             "week_start": monday.isoformat() if week else None, "week_end": sunday.isoformat() if week else None,
             "today_count": sum(not item.cancelled for item in table.day(day)),
+            "upcoming_lessons": [item.record() for item in upcoming[:4]],
             "lessons": [item.record() for item in table.lessons if monday <= item.date <= sunday] if week else []}
 
 

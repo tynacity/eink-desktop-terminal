@@ -8,22 +8,23 @@ from app_runtime import Settings
 
 
 class DashboardTests(unittest.TestCase):
-    def test_pre_term_week_header_does_not_repeat_the_start_date(self):
+    def test_pre_term_header_does_not_claim_the_upcoming_week_is_current(self):
         record = dict(state="unrecorded", week=15, week_start="2026-11-30",
                       week_end="2026-12-06", today_count=0, lessons=[])
         when = datetime(2026, 11, 28, 8)
         def caption():
             image = backend.render_dashboard({}, when, style="timetable", timetable=record, show_metrics=False)
-            return image.crop((400, 163, 625, 197)).convert("L").getextrema()
+            return image.crop((262, 44, 435, 71)).convert("L").getextrema()
         self.assertEqual(caption(), (255, 255))
         record.update(state="free", today_count=2)
         self.assertEqual(caption(), (0, 255))
 
-    def test_timetable_updates_course_room_in_featured_and_week_rows(self):
+    def test_home_updates_current_room_and_lists_the_next_course_once(self):
         lesson = dict(id="2026-12-01/a", date="2026-12-01", course="课程", room="A201",
                       start="09:00", end="12:00", cancelled=False, changed=False)
-        record = dict(state="break", resume_at="10:10", current=lesson, next=None, today_count=1,
-                      week=15, week_start="2026-11-30", week_end="2026-12-06", lessons=[lesson])
+        next_lesson = {**lesson, "id": "b", "start": "14:00", "end": "16:00", "room": "C301"}
+        record = dict(state="in_class", current=lesson, next=next_lesson, today_count=2,
+                      week=15, week_start="2026-11-30", week_end="2026-12-06", lessons=[lesson, next_lesson])
         def render():
             return backend.render_dashboard({"cpu": 10, "gpu": None, "ram": 53}, datetime(2026, 12, 1, 10),
                                             style="timetable", timetable=record, codex_state="confirm")
@@ -32,9 +33,27 @@ class DashboardTests(unittest.TestCase):
         updated = render()
         self.assertEqual((updated.mode, updated.size, len(backend.encode_image(updated))),
                          ("1", (648, 480), 38880))
-        for rectangle in ((490, 110, 625, 157), (495, 200, 625, 238)):
-            self.assertNotEqual(initial.crop(rectangle).tobytes(), updated.crop(rectangle).tobytes())
+        location = (140, 185, 624, 218)
+        self.assertNotEqual(initial.crop(location).tobytes(), updated.crop(location).tobytes())
+        self.assertEqual(initial.crop((24, 272, 624, 418)).tobytes(), updated.crop((24, 272, 624, 418)).tobytes())
+        self.assertEqual(updated.crop((24, 313, 624, 418)).convert("L").getextrema(), (255, 255))
+        next_lesson["room"] = "C302"
+        room = (500, 270, 624, 305)
+        self.assertNotEqual(render().crop(room).tobytes(), updated.crop(room).tobytes())
         self.assertEqual(initial.crop((0, 0, 648, 77)).tobytes(), updated.crop((0, 0, 648, 77)).tobytes())
+
+    def test_todo_column_collapses_and_only_hidden_unfinished_items_count(self):
+        todos = [{"text": str(i), "done": i >= 5} for i in range(6)]
+        def render(items):
+            return backend.render_dashboard({}, datetime(2026, 12, 5, 10), style="timetable",
+                        timetable={"state": "free", "today_count": 0}, todos=items)
+        full = render(todos)
+        self.assertEqual((full.getpixel((363, 340)), render([]).getpixel((363, 340))), (0, 1))
+        counter = (411, 393, 462, 416)
+        todos[4]["done"] = True
+        self.assertNotEqual(full.crop(counter).tobytes(), render(todos).crop(counter).tobytes())
+        todos[3]["done"] = True
+        self.assertEqual(render(todos).crop(counter).convert("L").getextrema(), (255, 255))
 
     def test_long_text_fits_available_width(self):
         draw = ImageDraw.Draw(Image.new("1", (648, 480), 1))

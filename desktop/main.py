@@ -20,6 +20,7 @@ from serial.tools import list_ports
 if not getattr(sys, "frozen", False):
     sys.path.append(str(Path(__file__).resolve().parents[1]))
 from terminal_errors import code_for, notice, tagged
+from timetable_home import render_home
 
 WIDTH, HEIGHT = 648, 480
 FRAME_BYTES = WIDTH * HEIGHT // 8
@@ -85,9 +86,12 @@ def collect_status():
     }
 
 
+def codex_avatar(state):
+    return Path(__file__).resolve().parent / "avatars" / f"{state}.png"
+
+
 def draw_codex(image, state, dark=False):
-    folder = Path(__file__).resolve().parent / "avatars"
-    with Image.open(folder / f"{state}.png") as avatar:
+    with Image.open(codex_avatar(state)) as avatar:
         image.paste(avatar, (449, 14))
     draw = ImageDraw.Draw(image)
     draw.text((442, 42), "Codex", font=ImageFont.truetype(str(FONT), 17),
@@ -165,141 +169,9 @@ def fit_text(draw, text, font, width):
 
 
 def render_timetable(status, captured_at, timetable, font_size, dark_header, border, show_metrics, todos, codex_state):
-    image = Image.new("1", (WIDTH, HEIGHT), 1)
-    draw = ImageDraw.Draw(image)
-    small, normal, body = (ImageFont.truetype(str(FONT), size) for size in (16, 19, font_size))
-    tag, section, date_font, headline = (ImageFont.truetype(str(BOLD_FONT), size) for size in (18, 22, 29, 35))
-    days = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
-    if border:
-        draw.rectangle((6, 6, 641, 473), outline=0)
-    if dark_header:
-        draw.rectangle((12, 9, 635, 72), fill=0)
-    date_label = f"{captured_at.month}月{captured_at.day}日"
-    draw.text((24, 38), date_label, font=date_font, anchor="lm", fill=int(dark_header))
-    x = 32 + draw.textlength(date_label, date_font)
-    draw.text((x, 39), days[captured_at.weekday()], font=normal, anchor="lm", fill=int(dark_header))
-    draw.text((365, 39), captured_at.strftime("%H:%M"), font=small, anchor="rm", fill=int(dark_header))
-    if codex_state:
-        draw_codex(image, codex_state, dark_header)
-    else:
-        draw.text((624, 39), "课程表", font=section, anchor="rm", fill=int(dark_header))
-    draw.line((24, 76, 624, 76), fill=0, width=2)
-
-    data = timetable or {"state": "unavailable"}
-    state = data["state"]
-    lesson = data.get("current") or data.get("next")
-    event = data.get("featured_event")
-    if event:
-        lead, detail = event["label"], event["date_text"]
-        title, place, clock = event["title"], event["place"], event["time_text"]
-    elif lesson:
-        when = datetime.fromisoformat(lesson["date"])
-        if state in ("in_class", "break"):
-            period = data.get("period")
-            lead, detail = "正在上课", f"第 {period} 节" if period is not None else ""
-        else:
-            lead, detail = "下一节课", f"{when:%m/%d} {days[when.weekday()]}"
-        title, place, clock = lesson["course"], lesson["room"], f"{lesson['start']}–{lesson['end']}"
-    if event or lesson:
-        draw.text((624, 92), clock, font=normal, anchor="rt", fill=0)
-        room = fit_text(draw, place, section, 148)
-        draw.text((624, 133), room, font=section, anchor="rm", fill=0)
-        title = fit_text(draw, title, headline, 585 - draw.textlength(room, section))
-    else:
-        lead, detail = "课程安排", ""
-        title = {"unavailable": "课表暂时打不开", "not_configured": "还没有课表",
-                 "ended": "本学期已结课", "unrecorded": "还没有今天的课表"}.get(state, "接下来没有课")
-    draw.text((24, 91), lead, font=tag, anchor="lt", fill=0)
-    draw.text((36 + draw.textlength(lead, tag), 92), detail, font=normal, anchor="lt", fill=0)
-    draw.text((24, 132), title, font=headline, anchor="lm", fill=0)
-    draw.line((24, 159, 624, 159), fill=0)
-
-    bottom = 421 if show_metrics else 466
-    if todos:
-        bottom -= 30
-        draw.line((24, bottom, 624, bottom), fill=0)
-        pending = [item["text"] for item in todos if not item["done"]]
-        draw.text((24, bottom + 15), "今日待办", font=tag, anchor="lm", fill=0)
-        draw.text((111, bottom + 15), fit_text(draw, pending[0] if pending else "全部完成", normal, 403),
-                  font=normal, anchor="lm", fill=0)
-        draw.text((624, bottom + 15), f"已完成 {len(todos) - len(pending)}/{len(todos)}", font=small, anchor="rm", fill=0)
-    note = data.get("event_note")
-    if note:
-        bottom -= 30
-        draw.line((24, bottom, 624, bottom), fill=0)
-        draw.text((24, bottom + 15), note["label"], font=tag, anchor="lm", fill=0)
-        x = 38 + draw.textlength(note["label"], tag)
-        stamp = note["start"][5:16].replace("-", "/").replace("T", " ")
-        draw.text((x, bottom + 15), fit_text(draw, note["title"], normal, 600 - x - draw.textlength(stamp, small)),
-                  font=normal, anchor="lm", fill=0)
-        draw.text((624, bottom + 15), stamp, font=small, anchor="rm", fill=0)
-    if show_metrics:
-        draw.line((24, 421, 624, 421), fill=0, width=2)
-        for i, (name, key) in enumerate((("CPU", "cpu"), ("GPU", "gpu"), ("内存", "ram"))):
-            left = 24 + i * 205
-            value = status.get(key)
-            draw.text((left, 441), name, font=tag, anchor="lm", fill=0)
-            draw.text((left + 187, 441), "—" if value is None else f"{value:.0f}%", font=section, anchor="rm", fill=0)
-            draw.line((left, 461, left + 187, 461), fill=0)
-            if value is not None and value > 0:
-                draw.rectangle((left, 458, left + round(187 * min(value, 100) / 100), 462), fill=0)
-
-    if not data.get("week"):
-        message = {"unavailable": "可以在桌面终端查看课表。",
-                   "not_configured": "在桌面终端点「导入课表」。"}
-        if state == "ended":
-            end = datetime.fromisoformat(data["end_date"])
-            hint = f"{end.year} 年 {end.month} 月 {end.day} 日结课"
-        else:
-            hint = message.get(state, "")
-        draw.text((24, 186), hint, font=normal, anchor="lt", fill=0)
-        return image
-
-    week_title = f"第 {data['week']} 周课表"
-    draw.text((24, 178), week_title, font=section, anchor="lm", fill=0)
-    left = 37 + draw.textlength(week_title, section)
-    start, end = (datetime.fromisoformat(data[key]) for key in ("week_start", "week_end"))
-    draw.text((left, 179), f"{start:%m/%d}–{end:%m/%d}", font=small, anchor="lm", fill=0)
-    today = ""
-    if state != "unrecorded":
-        today = f"今天有 {data['today_count']} 门课" if data["today_count"] else "今天没课"
-    entries = data["lessons"]
-    top = 198
-    capacity = (bottom - top) // max(font_size + 3, 27)
-    offset = 0
-    if len(entries) > capacity:
-        focus = next((i for i, item in enumerate(entries)
-                      if (item["date"], item["end"]) > (captured_at.date().isoformat(), captured_at.strftime("%H:%M"))
-                      and not item["cancelled"]), len(entries))
-        offset = min(focus, len(entries) - capacity)
-        shown = f"{offset + 1}–{offset + capacity}/{len(entries)}"
-        today = f"{today} · {shown}" if today else shown
-    if today:
-        draw.text((624, 179), today, font=small, anchor="rm", fill=0)
-    if not entries:
-        draw.text((24, 223), "这周没课", font=normal, anchor="lt", fill=0)
-    visible = entries[offset:offset + capacity]
-    step = min(35, (bottom - top) // max(1, len(visible)))
-    last_day = None
-    for index, item in enumerate(visible):
-        y = top + index * step
-        mid = y + step // 2
-        if item["date"] != last_day:
-            draw.line((24, y, 624, y), fill=0)
-            day = datetime.fromisoformat(item["date"])
-            draw.text((24, mid), f"{day:%m/%d} {days[day.weekday()]}", font=small, anchor="lm", fill=0)
-        last_day = item["date"]
-        if not event and lesson and item["id"] == lesson["id"]:
-            draw.rectangle((14, y + 5, 18, y + step - 5), fill=0)
-        draw.text((130, mid), f"{item['start']}–{item['end']}", font=normal, anchor="lm", fill=0)
-        name = fit_text(draw, item["course"], body, 226)
-        draw.text((270, mid), name, font=body, anchor="lm", fill=0)
-        place = ("调 · " if item["changed"] else "") + item["room"]
-        if item["cancelled"]:
-            draw.line((270, mid, 270 + draw.textlength(name, body), mid), fill=0)
-            place = "停课"
-        draw.text((624, mid), fit_text(draw, place, normal, 120), font=normal, anchor="rm", fill=0)
-    return image
+    return render_home(status, captured_at, timetable or {"state": "unavailable"}, font_size, dark_header,
+                       border, show_metrics, todos, codex_avatar(codex_state) if codex_state else None,
+                       CODEX_LABELS.get(codex_state))
 
 
 def render_information(status, captured_at, title, subtitle, note, style, font_size,

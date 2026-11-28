@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
-from app_runtime import (DATA_DIR, DRAFT_FILE, LOG_FILE, EjectWorker, FrameWorker, RefreshState, Settings,
+from app_runtime import (DATA_DIR, DRAFT_FILE, LOG_FILE, EjectWorker, FrameWorker, LoadSamples, RefreshState, Settings,
                          recent_uploads, remember_upload, write_json)
 from codex_events import CodexMonitor
 from control_commands import edited_settings, settings_record, todo_reply
@@ -170,6 +170,7 @@ class MainWindow(QMainWindow):
         self.todo_store = TodoStore()
         self.refresh_state = RefreshState()
         self.codex_monitor = None
+        self.load_samples = None
         self.automatic = False
         self.worker = None
         self.push_reply = None
@@ -511,7 +512,7 @@ class MainWindow(QMainWindow):
         options.addWidget(label("待办 · 最多 6 条\n勾选完成，双击修改。", "caption", True))
         self.todo_editor = TodoEditor(self.todo_store)
         options.addWidget(self.todo_editor)
-        options.addWidget(label("课表总览从桌面终端读取当前课程和周课表，可附上待办与电脑负载。", "caption", True))
+        options.addWidget(label("首页显示当前课程或日程、接下来的安排和待办。", "caption", True))
         options.addStretch()
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -1415,6 +1416,7 @@ class MainWindow(QMainWindow):
         self.worker = FrameWorker(replace(settings_override or self.settings), self.refresh_state, send, self, payload=payload)
         self.worker.todo_store = self.todo_store
         self.worker.codex_monitor = self.codex_monitor
+        self.worker.load_samples = self.load_samples
         self.worker.log.connect(self.log_message)
         self.worker.phase.connect(self.activity.setText)
         self.worker.prepared.connect(self.show_preview)
@@ -1520,6 +1522,9 @@ class MainWindow(QMainWindow):
         remaining = self.refresh_state.remaining()
         source_ready = (self.settings.content != "status" or self.codex_monitor is None
                         or self.codex_monitor.ready.is_set())
+        if (self.load_samples and self.automatic and remaining and self.worker is None and not self.quitting
+                and self.settings.dashboard_style == "timetable" and self.settings.show_metrics):
+            self.load_samples.sample_if_due()
         if self.worker is None and not self.removal and not self.quitting and not remaining and source_ready:
             if self.pending_kind:
                 payload = self.pending_payload
@@ -1737,6 +1742,7 @@ def main():
     QLocalServer.removeServer(name)
     server.listen(name)
     window = MainWindow(start_enabled=not background, initial_preview=not background)
+    window.load_samples = LoadSamples(window)
     monitor = CodexMonitor(backend.APP_DIR.parent, window)
     window.codex_monitor = monitor
     monitor.changed.connect(window.show_codex)
@@ -1763,6 +1769,7 @@ def main():
     else:
         window.show()
     result = app.exec()
+    window.load_samples.wait()
     monitor.closed.set()
     monitor.wait()
     app.removeNativeEventFilter(windows_events)

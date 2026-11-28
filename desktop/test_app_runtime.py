@@ -9,7 +9,7 @@ from unittest.mock import patch
 from PIL import Image
 
 import main as backend
-from app_runtime import FrameWorker, RefreshState, Settings
+from app_runtime import FrameWorker, LoadSamples, RefreshState, Settings
 
 
 class DesktopRuntimeTests(unittest.TestCase):
@@ -37,6 +37,17 @@ class DesktopRuntimeTests(unittest.TestCase):
         self.settings.interval = 179
         with self.assertRaises(ValueError):
             self.settings.save(path)
+
+    def test_footer_uses_valid_samples_in_the_current_refresh_interval(self):
+        samples = LoadSamples()
+        with patch.object(backend, "collect_status", side_effect=[{"cpu": 100, "gpu": 99}, {"cpu": 25, "gpu": None}]), \
+             patch("app_runtime.time.monotonic", side_effect=[10, 195, 200]):
+            samples.run()
+            samples.run()
+            frame = {"cpu": 75, "gpu": 2}
+            samples.include_in(frame, 180)
+        self.assertEqual((frame["cpu_avg"], frame["cpu_peak"]), (50, 75))
+        self.assertNotIn("gpu_peak", frame)
 
     def test_preview_never_opens_serial_or_marks_confirmed(self):
         worker, results = self.worker(send=False)
