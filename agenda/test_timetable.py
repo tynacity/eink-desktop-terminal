@@ -34,7 +34,7 @@ class TimetableTests(unittest.TestCase):
         self.assertEqual(early["next"]["date"], "2026-12-02")
         recess = screen_record(table, datetime.fromisoformat("2026-12-02T01:50+00:00"))
         self.assertEqual((recess["state"], recess["current"]["room"], recess["resume_at"], recess["today_count"]),
-                         ("break", "C", "10:10", 1))
+                         ("in_class", "C", None, 1))
         last = screen_record(table, datetime.fromisoformat("2026-12-27T12:00"))
         self.assertEqual((last["week"], last["today_count"], last["next"]), (18, 0, None))
         ended = screen_record(table, datetime.fromisoformat("2026-12-27T16:00+00:00"))
@@ -50,13 +50,14 @@ class TimetableTests(unittest.TestCase):
             record = day_record(table, parse_date(day))
             self.assertEqual((record["week"], record["coverage"], record["lessons"]), (week, coverage, []))
 
-    def test_class_break_and_next_course_boundaries(self):
+    def test_continuous_class_and_next_course_boundaries(self):
         table = Timetable(sample())
         for stamp, state, current, later, period, resume in [
             ("2026-11-29T15:00", "unrecorded", None, "早课", None, None),
             ("2026-12-01T08:59", "free", None, "早课", None, None),
             ("2026-12-01T09:00", "in_class", "早课", "午课", 1, None),
-            ("2026-12-01T09:50", "break", "早课", "午课", None, "10:10"),
+            ("2026-12-01T09:50", "in_class", "早课", "午课", None, None),
+            ("2026-12-01T10:09", "in_class", "早课", "午课", None, None),
             ("2026-12-01T02:10+00:00", "in_class", "早课", "午课", 2, None),
             ("2026-12-01T11:00", "free", None, "午课", None, None),
             ("2026-12-22T14:50", "free", None, None, None, None),

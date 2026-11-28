@@ -25,7 +25,7 @@ $python = ".\desktop\.venv\Scripts\python.exe"
 示例使用虚构的「星桥工坊」课表。上面的查询会返回正在陶艺室上的「陶土塑形」，下一节是周一的「版画入门」。要在今天的页面试用，可复制示例 JSON，将 `term.start_date` 改为本周一，再从终端的「导入课表」选择自己的文件。日期按北京时间计算。
 
 - 打开课表和个人日程窗口，运行 `& $python agenda/app.py`。
-- 运行 `& $python agenda/app.py --compact` 可直接打开「今日小窗」，查看当前和下一项安排、时间及地点。也可在周课表和小窗间切换，按需勾选「置顶」。
+- 运行 `& $python agenda/app.py --compact` 可直接打开「今日小窗」，查看当前和下一项安排、时间及地点。同一门连排课从开始到结束都显示「正在上课」。也可在周课表和小窗间切换，按需勾选「置顶」。
 - 打开墨水屏控制台，运行 `& $python desktop/app.py`，在页面样式中选择「课表总览 · 桌面终端」。
 - 只想生成预览，可运行 `& $python desktop/einkctl.py preview --dashboard --dashboard-style timetable --output desktop/output/preview-example.png`。
 - 连接设备后，用 `& $python desktop/einkctl.py status` 查看串口和冷却状态。用 `& $python desktop/einkctl.py --help` 查看传图、自动更新等命令。

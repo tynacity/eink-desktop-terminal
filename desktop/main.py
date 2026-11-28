@@ -172,10 +172,9 @@ def render_timetable(status, captured_at, timetable, font_size, dark_header, bor
         title, place, clock = event["title"], event["place"], event["time_text"]
     elif lesson:
         when = datetime.fromisoformat(lesson["date"])
-        if state == "in_class":
-            lead, detail = "正在上课", f"第 {data['period']} 节"
-        elif state == "break":
-            lead, detail = "课间休息", f"{data['resume_at']} 继续上课"
+        if state in ("in_class", "break"):
+            period = data.get("period")
+            lead, detail = "正在上课", f"第 {period} 节" if period is not None else ""
         else:
             lead, detail = "下一节课", f"{when:%m/%d} {days[when.weekday()]}"
         title, place, clock = lesson["course"], lesson["room"], f"{lesson['start']}–{lesson['end']}"

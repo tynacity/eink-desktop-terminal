@@ -309,6 +309,42 @@ class DesktopControlTests(unittest.TestCase):
             rows = render.call_args.kwargs["todos"]
             self.assertEqual([(r["text"], r["done"]) for r in rows], [("第一条", True), ("第二条", True)])
 
+    def test_timetable_keeps_current_class_and_uses_latest_tasks_after_cooldown(self):
+        folder = self.window.todo_store.path.parent
+        cli = Path(__file__).resolve().parents[1] / "agenda" / "agendactl.py"
+
+        def agenda(*args):
+            return json.loads(subprocess.check_output(
+                [sys.executable, str(cli), "--data-dir", str(folder), *args], encoding="utf-8"))
+
+        seed = folder / "sample.json"
+        seed.write_text(json.dumps({
+            "version": 1,
+            "term": {"name": "测试", "first_week": 1, "last_week": 1, "start_date": "2026-11-30"},
+            "periods": [["14:00", "14:50"], ["15:00", "15:50"]],
+            "courses": [{"key": "studio", "name": "模型制作", "room": "A", "weekday": 1, "first": 1, "last": 2}],
+        }), encoding="utf-8")
+        agenda("import", str(seed))
+        first = agenda("todo", "add", "带材料")["todos"][0]
+        self.window.settings.dashboard_style = "timetable"
+        self.state.hold(180)
+        with patch("app_runtime.load_timetable", side_effect=lambda _: agenda("screen", "--at", "2026-11-30T14:55")), \
+                patch.object(backend, "render_dashboard", wraps=backend.render_dashboard) as render:
+            self.window.start_updates()
+            self.window.todo_editor.input.setText("整理笔记")
+            self.window.todo_editor.add()
+            agenda("todo", "done", str(first["id"]))
+            self.window.tick()
+            self.sender.assert_not_called()
+            self.state.deadline = time.monotonic()
+            self.window.tick()
+            self.pump_until(lambda: self.window.worker is None)
+            self.sender.assert_called_once()
+            view = render.call_args.kwargs
+            self.assertEqual((view["timetable"]["state"], view["timetable"]["current"]["course"]),
+                             ("in_class", "模型制作"))
+            self.assertEqual([(r["text"], r["done"]) for r in view["todos"]], [("带材料", True), ("整理笔记", False)])
+
     def test_pause_during_transmission_waits_for_completion(self):
         started = threading.Event()
         release = threading.Event()

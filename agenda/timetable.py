@@ -171,7 +171,7 @@ class Timetable:
         state = self.coverage(day)
         if state == "covered":
             state = "free"
-        period, resume_at = None, None
+        period = None
         for item in self.lessons:
             if item.cancelled or item.date < day:
                 continue
@@ -180,16 +180,14 @@ class Timetable:
                 break
             if clock < item.end:
                 current = item
+                state = "in_class"
                 for number in range(item.first, item.last + 1):
                     start, end = self.periods[number - 1]
-                    if clock < start:
-                        state, resume_at = "break", start
-                        break
-                    if clock < end:
-                        state, period = "in_class", number
+                    if start <= clock < end:
+                        period = number
                         break
         return {"state": state, "coverage": self.coverage(day), "period": period,
-                "resume_at": resume_at, "current": current.record() if current else None,
+                "resume_at": None, "current": current.record() if current else None,
                 "next": upcoming.record() if upcoming else None}
 
 

@@ -492,9 +492,9 @@ class AgendaWindow(QMainWindow):
             state = status["state"]
             lesson = status["current"] or status["next"]
             if state == "in_class":
-                tag = f"正在上课　·　第 {status['period']} 节"
-            elif state == "break":
-                tag = f"课间休息　·　{status['resume_at']} 继续"
+                tag = "正在上课"
+                if status["period"] is not None:
+                    tag += f"　·　第 {status['period']} 节"
             elif state == "ended":
                 tag = "本学期课程"
             elif lesson:

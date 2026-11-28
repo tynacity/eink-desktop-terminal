@@ -37,7 +37,7 @@ class CompactWindowTests(unittest.TestCase):
         self.window.show()
         self.qt.processEvents()
 
-    def test_schedule_changes_and_class_break_use_live_data(self):
+    def test_schedule_changes_during_continuous_class_use_live_data(self):
         w = self.window
         self.assertLess(w.width(), 500)
         self.assertEqual(w.compact_title.text(), "早课")
@@ -48,7 +48,8 @@ class CompactWindowTests(unittest.TestCase):
         event = write_event(w.event_path, {"title": "还书", "start": "2026-12-01 11:20", "place": "图书馆"})
         self.clock.return_value = datetime.fromisoformat("2026-12-01T09:50+08:00")
         w.reload()
-        self.assertIn("10:10", w.compact_tag.text())
+        self.assertEqual(w.compact_tag.text(), "正在上课")
+        self.assertEqual(w.compact_title.text(), "早课")
         self.assertEqual(w.compact_place.text(), "新教室")
         self.assertIn("图书馆", w.compact_next.text())
         write_event(w.event_path, {"done": True}, event["id"])
