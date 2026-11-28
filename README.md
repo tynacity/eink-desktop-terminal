@@ -29,6 +29,7 @@ $python = ".\desktop\.venv\Scripts\python.exe"
 - 打开墨水屏控制台，运行 `& $python desktop/app.py`，在页面样式中选择「课表总览 · 桌面终端」。
 - 只想生成预览，可运行 `& $python desktop/einkctl.py preview --dashboard --dashboard-style timetable --output desktop/output/preview-example.png`。
 - 连接设备后，用 `& $python desktop/einkctl.py status` 查看串口和冷却状态。用 `& $python desktop/einkctl.py --help` 查看传图、自动更新等命令。
+- 图片排队时，用 `einkctl restore` 或点击「返回电脑状态页」可以撤下图片。已经开始传图时会先传完，冷却后再读最新课表、待办和 Codex 状态。
 - 拔线前，点击「安全拔出」或运行 `& $python desktop/einkctl.py eject`。看到「可以拔出」或 `safe_to_unplug: true` 后即可拔线。尚未确认时可点「重新检查」。重新接入后，点击「恢复连接」或运行 `& $python desktop/einkctl.py resume`。程序会恢复之前的更新方式，继续遵守刷新间隔。暂停期间仍可编辑和预览。
 
 个人终端约每 2 秒重读本地课表和个人日程。墨水屏控制台通过配套 CLI 读取默认数据目录，在自动更新的刷新间隔结束后显示最新安排。个人终端用 `--data-dir` 打开的其他课表单独使用。在个人终端的「待办」或控制台的「状态页」都能添加、改名、勾选和删除待办，另一边打开的列表约 1.5 秒内更新。两边共用最多 6 条待办，每条最多 100 字。旧控制台的待办及完成状态会自动迁入。首页用大时钟显示时间，下方「接下来」合并课程、日程和截止事项。右栏最多显示三项待办，优先显示未完成项。计数 `1/6` 表示已完成一项，`+2` 表示另有两项未完成待办。清单为空时，日程铺满整行。

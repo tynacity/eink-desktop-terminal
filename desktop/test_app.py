@@ -358,8 +358,9 @@ class DesktopControlTests(unittest.TestCase):
         self.assertFalse(run("pause")["automatic"])
         queued = run("push", str(self.image), "--queue")
         self.assertEqual((queued["status"], queued["content"], queued["pending"]), ("accepted", "image", "image"))
-        self.assertIsNone(run("cancel")["pending"])
         self.assertEqual(run("restore")["pending"], "status")
+        self.assertEqual(run("restore")["pending"], "status")
+        self.assertIsNone(run("cancel")["pending"])
         self.sender.assert_called_once()
 
     def test_cli_settings_todos_and_unsaved_form(self):
@@ -440,7 +441,16 @@ class DesktopControlTests(unittest.TestCase):
         self.state.hold(180)
         with patch("app_runtime.load_timetable", side_effect=lambda _: agenda("screen", "--at", "2026-11-30T14:55")), \
                 patch.object(backend, "render_dashboard", wraps=backend.render_dashboard) as render:
+            monitor = SimpleNamespace(ready=threading.Event(), latest=Snapshot("confirm"))
+            monitor.ready.set()
+            self.window.codex_monitor = monitor
             self.window.start_updates()
+            self.window.upload_image()
+            self.assertEqual(self.window.pending_kind, "image")
+            replies = []
+            self.window.control_from_cli({"command": "restore"}, replies.append)
+            self.assertEqual((replies[0]["status"], replies[0]["pending"]), ("accepted", "status"))
+            monitor.latest = Snapshot("working")
             self.window.todo_editor.input.setText("整理笔记")
             self.window.todo_editor.add()
             agenda("todo", "done", str(first["id"]))
@@ -451,6 +461,8 @@ class DesktopControlTests(unittest.TestCase):
             self.pump_until(lambda: self.window.worker is None)
             self.sender.assert_called_once()
             view = render.call_args.kwargs
+            self.assertEqual(view["codex_state"], "working")
+            self.assertNotEqual(self.sender.call_args.args[1], self.window.image_payload)
             self.assertEqual((view["timetable"]["state"], view["timetable"]["current"]["course"]),
                              ("in_class", "模型制作"))
             self.assertEqual([(r["text"], r["done"]) for r in view["todos"]], [("带材料", True), ("整理笔记", False)])
@@ -690,7 +702,9 @@ class DesktopControlTests(unittest.TestCase):
         self.sender.side_effect = send
         self.window.upload_image()
         self.pump_until(started.is_set)
-        self.window.restore_status()
+        replies = []
+        self.window.control_from_cli({"command": "restore"}, replies.append)
+        self.assertEqual(replies[0]["status"], "accepted")
         self.assertEqual(self.window.pending_kind, "status")
         self.assertEqual(self.sender.call_count, 1)
         release.set()

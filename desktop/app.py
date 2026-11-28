@@ -990,7 +990,8 @@ class MainWindow(QMainWindow):
             self.todo_editor.refresh()
             reply(result)
             return
-        elif self.cli_busy():
+        # Returning home replaces the next frame. An image already on the wire drains normally.
+        elif self.cli_busy() and (cmd != "restore" or self.external_stop_pending):
             reply({"status": "busy", "message": "Controller has an active or pending operation."})
             return
         elif cmd == "settings":
