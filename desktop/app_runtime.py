@@ -228,6 +228,40 @@ def load_timetable(captured_at):
     return record
 
 
+class EjectWorker(QThread):
+    def __init__(self, settings, refresh_state, parent):
+        super().__init__(parent)
+        self.settings = settings
+        self.refresh_state = refresh_state
+        self.port = None
+        self.error = None
+        self.suspended = False
+
+    def run(self):
+        # A legacy watcher may still be finishing a frame under the same lock.
+        deadline = time.monotonic() + 55
+        waited = False
+        try:
+            while True:
+                try:
+                    handle = backend.acquire_watch_lock()
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise tagged(TimeoutError("另一个程序仍在使用设备。"), "CTL-001")
+                    backend.STOP_FILE.touch()
+                    waited = True
+                    time.sleep(0.2)
+            with handle:
+                backend.STOP_FILE.unlink(missing_ok=True)
+                if waited:
+                    self.refresh_state.hold(max(self.refresh_state.remaining(), self.settings.interval))
+                self.port = backend.resolve_port(self.settings.port)
+                backend.sleep_display(self.port, self.settings.baudrate)
+        except Exception as error:
+            self.error = error
+
+
 class FrameWorker(QThread):
     log = Signal(str)
     phase = Signal(str)
@@ -239,6 +273,7 @@ class FrameWorker(QThread):
         self.settings = settings
         self.refresh_state = refresh_state
         self.send = send
+        self.port = None
         self.payload = payload
         self.codex_monitor = None
         self.todo_store = TodoStore()
@@ -267,6 +302,7 @@ class FrameWorker(QThread):
         try:
             with redirect_stdout(LogStream(self.log.emit)):
                 port = backend.resolve_port(settings.port) if self.send else None
+                self.port = port
                 self.phase.emit("正在生成画面")
                 status = None
                 if self.payload is not None:

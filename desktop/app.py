@@ -9,19 +9,20 @@ from pathlib import Path
 import sqlite3
 import sys
 import time
+from uuid import uuid4
 import zlib
 
-from PySide6.QtCore import Qt, QTimer, QLockFile, QUrl, QSize
+from PySide6.QtCore import QEvent, Qt, QTimer, QLockFile, QUrl, QSize
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QImage, QPainter, QPalette, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
+    QApplication, QBoxLayout, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
-    QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSlider,
+    QLayout, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSlider,
     QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
-from app_runtime import (DATA_DIR, DRAFT_FILE, LOG_FILE, FrameWorker, RefreshState, Settings,
+from app_runtime import (DATA_DIR, DRAFT_FILE, LOG_FILE, EjectWorker, FrameWorker, RefreshState, Settings,
                          recent_uploads, remember_upload, write_json)
 from codex_events import CodexMonitor
 from control_commands import edited_settings, settings_record, todo_reply
@@ -31,7 +32,7 @@ from einkctl import listen_for_controls, listen_for_pushes, listen_for_status, s
 from image_processing import image_frame, load_image
 from windows_integration import WindowsEvents, login_startup_enabled, set_login_startup
 import main as backend
-from terminal_errors import code_for, describe, notice
+from terminal_errors import code_for, describe, notice, tagged
 
 
 STYLE = """
@@ -72,6 +73,7 @@ QCheckBox::indicator { width: 17px; height: 17px; }
 QPlainTextEdit { background: #172b27; color: #d4e2d4; border: none; border-radius: 10px;
                  padding: 14px; font-family: Consolas, 'Microsoft YaHei UI'; font-size: 12px; }
 QScrollArea { border: none; background: transparent; }
+QScrollArea#updateControls QPushButton { padding: 5px 10px; }
 QScrollBar:vertical { width: 8px; background: transparent; }
 QScrollBar::handle:vertical { background: #ced8cd; min-height: 30px; border-radius: 4px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
@@ -134,8 +136,8 @@ class Preview(QLabel):
         self.source = QPixmap()
         self.setObjectName("preview")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setMinimumSize(440, 326)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumSize(160, 60)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
 
     def set_frame(self, payload):
         image = QImage(payload, backend.WIDTH, backend.HEIGHT, backend.WIDTH // 8,
@@ -173,6 +175,11 @@ class MainWindow(QMainWindow):
         self.push_reply = None
         self.preview_reply = None
         self.transport_lock = None
+        self.removal = "eject_unconfirmed" if backend.removal_record().get("blocked") else None
+        self.eject_worker = None
+        self.eject_replies = []
+        self.ejected_port = None
+        self.connected_port = None
         self.retry_at = 0.0
         self.quitting = False
         self.quit_finished = False
@@ -200,7 +207,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("墨水屏控制台")
         self.setWindowIcon(application_icon())
         self.resize(1220, 850)
-        self.setMinimumSize(1120, 780)
+        self.setMinimumSize(860, 560)
         self.build_ui()
         self.build_tray()
         self.fill_settings()
@@ -217,7 +224,8 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self.preview)
         self.restore_image_editor()
         self.load_recent_uploads()
-        if start_enabled and self.settings.start_updates and self.settings.content == "status":
+        self.refresh_controls()
+        if start_enabled and not self.removal and self.settings.start_updates and self.settings.content == "status":
             QTimer.singleShot(100, self.start_updates)
 
     def build_ui(self):
@@ -255,7 +263,11 @@ class MainWindow(QMainWindow):
         header.addLayout(heading)
         header.addStretch()
         self.badge = label("自动更新已暂停", "badge")
-        header.addWidget(self.badge)
+        header.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.eject_button = button("安全拔出", self.eject)
+        self.resume_button = button("恢复连接", self.resume_connection)
+        header.addWidget(self.eject_button)
+        header.addWidget(self.resume_button)
         body.addLayout(header)
         self.pages = QStackedWidget()
         body.addWidget(self.pages, 1)
@@ -312,9 +324,11 @@ class MainWindow(QMainWindow):
         preview_layout.addWidget(self.screen, 1)
         self.preview_caption = label("648 × 480  ·  1-bit 黑白  ·  未发送", "caption", True)
         preview_layout.addWidget(self.preview_caption)
-        middle.addWidget(frame, 1)
+        middle.addWidget(frame, 2)
         control, control_layout = card("更新控制")
-        control.setFixedWidth(250)
+        control_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        control_layout.setContentsMargins(16, 14, 16, 14)
+        control_layout.setSpacing(7)
         self.connection = label("自动查找设备", "cardTitle", True)
         self.connection_detail = label("USB 串口连接", "caption", True)
         control_layout.addWidget(self.connection)
@@ -329,10 +343,12 @@ class MainWindow(QMainWindow):
         self.send_button = button("刷新屏幕", self.send_once)
         self.preview_button = button("重新生成预览", self.preview)
         self.return_button = button("返回电脑状态页", self.restore_status)
-        control_layout.addWidget(self.auto_button)
-        control_layout.addWidget(self.send_button)
-        control_layout.addWidget(self.preview_button)
-        control_layout.addWidget(self.return_button)
+        self.control_rows = (QHBoxLayout(), QHBoxLayout())
+        for row, first, second in ((self.control_rows[0], self.auto_button, self.send_button),
+                                   (self.control_rows[1], self.preview_button, self.return_button)):
+            row.addWidget(first, 1)
+            row.addWidget(second, 1)
+            control_layout.addLayout(row)
         control_layout.addSpacing(6)
         control_layout.addWidget(label("上次确认刷新", "muted"))
         self.confirmed_label = label("尚无记录", "caption", True)
@@ -341,9 +357,29 @@ class MainWindow(QMainWindow):
         control_layout.addWidget(self.summary)
         control_layout.addStretch()
         control_layout.addWidget(button("导出当前预览", self.export_preview))
-        middle.addWidget(control)
+        self.control_scroll = QScrollArea()
+        self.control_scroll.setObjectName("updateControls")
+        self.control_scroll.setWidgetResizable(True)
+        self.control_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.control_scroll.setMinimumWidth(200)
+        self.control_scroll.setMaximumWidth(300)
+        self.control_scroll.setWidget(control)
+        self.control_viewport = self.control_scroll.viewport()
+        self.control_viewport.installEventFilter(self)
+        middle.addWidget(self.control_scroll, 1)
         layout.addLayout(middle, 1)
         return page
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize and watched is self.control_viewport:
+            margins = self.control_scroll.widget().layout().contentsMargins()
+            width = event.size().width() - margins.left() - margins.right() - 2
+            needed = max(row.itemAt(i).widget().sizeHint().width()
+                         for row in self.control_rows for i in (0, 1))
+            across = width >= 2 * needed + self.control_rows[0].spacing()
+            for row in self.control_rows:
+                row.setDirection(QBoxLayout.Direction.LeftToRight if across else QBoxLayout.Direction.TopToBottom)
+        return super().eventFilter(watched, event)
 
     def build_image_editor(self):
         page = QWidget()
@@ -673,6 +709,7 @@ class MainWindow(QMainWindow):
         self.check_connection()
 
     def check_connection(self):
+        port = None
         try:
             port = backend.resolve_port(self.settings.port)
         except backend.serial.SerialException:
@@ -684,6 +721,14 @@ class MainWindow(QMainWindow):
         else:
             self.connection.setText(f"USB 已连接 · {port}")
             self.connection_detail.setText("传图时核对固件和完成回执")
+        self.check_ejected_port(port)
+
+    def check_ejected_port(self, port):
+        self.connected_port = port
+        if self.removal == "safe_to_unplug" and port != self.ejected_port:
+            self.removal = "eject_unconfirmed"
+            self.ejected_port = None
+            self.notice.setText("设备连接已变化。传输已暂停，重新接入后可以恢复连接。")
 
     def browse_image(self):
         path, _ = QFileDialog.getOpenFileName(self, "导入屏幕图片", "", "图片 (*.png *.jpg *.jpeg *.bmp *.webp)")
@@ -849,6 +894,9 @@ class MainWindow(QMainWindow):
         result = status_snapshot(self.settings, self.refresh_state, "panel", busy=self.cli_busy(),
                                  owns_transport=self.transport_lock is not None)
         result.update(self.schedule_status())
+        self.check_ejected_port(result["port"])
+        if self.removal:
+            result.update(status=self.removal, safe_to_unplug=self.removal == "safe_to_unplug")
         if self.last_issue:
             result["last_issue"] = self.last_issue
         if self.codex_monitor is not None:
@@ -889,6 +937,15 @@ class MainWindow(QMainWindow):
             return
         if self.quitting or self.system_pauses:
             reply({"status": "busy", "code": "CTL-007", "message": "Controller is exiting or suspended."})
+            return
+        if cmd == "eject":
+            self.eject(reply)
+            return
+        if cmd == "resume":
+            self.resume_connection(reply)
+            return
+        if self.removal and cmd in ("refresh", "queue", "follow", "restore", "takeover"):
+            reply({"status": "not_sent", "code": "CTL-010", "message": notice("CTL-010")})
             return
         if cmd == "pause":
             self.stop_updates()
@@ -1021,6 +1078,9 @@ class MainWindow(QMainWindow):
             self.start_updates()
 
     def push_from_cli(self, payload, reply):
+        if self.removal:
+            reply({"status": "not_sent", "code": "CTL-010", "message": notice("CTL-010")})
+            return
         if self.cli_busy():
             reply({"status": "busy", "message": "Control panel is busy."})
             return
@@ -1142,7 +1202,10 @@ class MainWindow(QMainWindow):
         except OSError:
             self.notice.setText(notice("STORE-005", "日志无法写入，请检查 output 文件夹。"))
 
-    def acquire_transport(self):
+    def acquire_transport(self, *, resuming=False):
+        if self.removal and not resuming:
+            self.notice.setText(notice("CTL-010"))
+            return False
         if self.transport_lock is not None:
             return True
         try:
@@ -1201,12 +1264,114 @@ class MainWindow(QMainWindow):
         self.log_message("已请求暂停自动更新。")
         self.tick()
 
+    def eject(self, reply=None):
+        if self.removal == "safe_to_unplug":
+            self.check_connection()
+        if self.removal == "safe_to_unplug":
+            if reply:
+                reply({"status": "ok", "safe_to_unplug": True, "port": self.ejected_port})
+            return
+        if not self.removal:
+            try:
+                write_json(backend.removal_file(), {"blocked": True, "generation": uuid4().hex,
+                           "automatic": self.automatic or self.resume_automatic})
+            except OSError as error:
+                message = notice(code_for(error, "STORE-005"), error)
+                self.notice.setText(message)
+                if reply:
+                    reply({"status": "not_sent", "code": code_for(error, "STORE-005"), "message": message})
+                return
+        if reply:
+            self.eject_replies.append(reply)
+        if self.removal == "ejecting":
+            return
+        if self.worker is not None and self.worker.send:
+            self.eject_settings = replace(self.worker.settings, port=self.worker.port or self.worker.settings.port)
+        else:
+            self.eject_settings = replace(self.settings)
+        self.removal = "ejecting"
+        self.stop_updates()
+        self.notice.setText("正在等待当前传输结束并确认屏幕休眠，请暂时保留连接。")
+
+    def start_eject_when_idle(self):
+        if self.removal != "ejecting" or self.worker is not None or self.eject_worker is not None or self.system_pauses:
+            return
+        self.release_transport()
+        self.external_stop_pending = False
+        self.eject_worker = EjectWorker(self.eject_settings, self.refresh_state, self)
+        self.eject_worker.finished.connect(self.eject_finished)
+        self.eject_worker.start()
+
+    def eject_finished(self):
+        worker, self.eject_worker = self.eject_worker, None
+        error = worker.error
+        if worker.suspended or self.system_pauses:
+            error = tagged(RuntimeError("系统已暂停，请重新检查设备。"), "CTL-007")
+        self.ejected_port = None if error else worker.port
+        worker.deleteLater()
+        self.finish_eject(error)
+        if self.quitting:
+            self.finish_quit()
+
+    def finish_eject(self, error):
+        if error is None:
+            self.removal = "safe_to_unplug"
+            message = "可以拔出 USB 线。屏幕会保留当前画面。"
+            result = {"status": "ok", "safe_to_unplug": True, "port": self.ejected_port}
+        else:
+            self.removal = "eject_unconfirmed"
+            code = code_for(error, "USB-003")
+            message = "尚未确认可以拔出。可以重新检查。 " + notice(code, error)
+            result = {"status": "unconfirmed", "safe_to_unplug": False, "code": code, "message": message}
+        self.log_message(message)
+        self.notice.setText(message)
+        replies, self.eject_replies = self.eject_replies, []
+        for reply in replies:
+            reply(result)
+        self.refresh_controls()
+
+    def resume_connection(self, reply=None):
+        result = {"status": "ok"}
+        if self.removal == "ejecting" or (self.removal and self.worker and self.worker.send):
+            result = {"status": "busy", "message": "正在确认设备状态，请稍候。"}
+        elif self.removal:
+            try:
+                port = backend.resolve_port(self.settings.port)
+                record = backend.removal_record()
+                if not self.acquire_transport(resuming=True):
+                    raise tagged(RuntimeError(self.notice.text()), "CTL-001")
+                write_json(backend.removal_file(), {"blocked": False, "generation": record.get("generation") or uuid4().hex})
+            except (OSError, ValueError, RuntimeError) as error:
+                self.release_transport()
+                code = code_for(error, "STORE-005")
+                result = {"status": "not_sent", "code": code, "message": notice(code, error)}
+            else:
+                self.removal = self.ejected_port = None
+                self.automatic = record.get("automatic") is True and self.settings.content == "status"
+                self.retry_at = 0
+                if not self.automatic:
+                    self.release_transport()
+                message = "已恢复连接。" + ("自动更新将按原间隔继续。" if self.automatic else "可以手动刷新屏幕。")
+                self.log_message(message)
+                result.update(port=port, message=message)
+                self.tick()
+        if "message" in result:
+            self.notice.setText(result["message"])
+        if reply:
+            reply({**result, **self.schedule_status()})
+
     def system_pause(self, reason):
         if reason in self.system_pauses or self.quitting:
             return
         if not self.system_pauses:
             self.resume_automatic = self.automatic
         self.system_pauses.add(reason)
+        if self.eject_worker:
+            self.eject_worker.suspended = True
+        elif self.removal == "ejecting":
+            self.finish_eject(tagged(RuntimeError("系统已暂停，请重新检查设备。"), "CTL-007"))
+        elif self.removal == "safe_to_unplug":
+            self.removal = "eject_unconfirmed"
         self.automatic = False
         self.pending_kind, self.pending_payload = "", None
         self.timer.stop()
@@ -1280,6 +1445,8 @@ class MainWindow(QMainWindow):
 
     def handle_result(self, kind, message, elapsed):
         self.last_result = kind
+        if self.removal == "ejecting" and kind == "unconfirmed":
+            self.finish_eject(tagged(RuntimeError(message), self.worker.issue_code or "FRAME-001"))
         if self.preview_reply is not None:
             reply, self.preview_reply = self.preview_reply, None
             if kind == "preview":
@@ -1346,13 +1513,14 @@ class MainWindow(QMainWindow):
             return
         if self.external_stop_pending:
             self.check_external_stop()
+        self.start_eject_when_idle()
         if self.transport_lock is not None and backend.STOP_FILE.exists() and (self.automatic or self.pending_kind):
             self.stop_updates()
             return
         remaining = self.refresh_state.remaining()
         source_ready = (self.settings.content != "status" or self.codex_monitor is None
                         or self.codex_monitor.ready.is_set())
-        if self.worker is None and not self.quitting and not remaining and source_ready:
+        if self.worker is None and not self.removal and not self.quitting and not remaining and source_ready:
             if self.pending_kind:
                 payload = self.pending_payload
                 self.pending_kind, self.pending_payload = "", None
@@ -1417,10 +1585,28 @@ class MainWindow(QMainWindow):
             for control in (self.auto_button, self.tray_toggle, self.send_button, self.preview_button,
                             self.image_upload_button, self.return_button, self.image_return_button):
                 control.setEnabled(False)
+        if self.removal:
+            text = {"ejecting": "正在准备拔出", "safe_to_unplug": "可以拔出",
+                    "eject_unconfirmed": "传输已暂停 · 待确认"}[self.removal]
+            if self.removal == "eject_unconfirmed" and self.connected_port is None:
+                text = "设备未连接 · 传输已暂停"
+            self.activity.setText(text)
+            self.countdown.setText("恢复连接后可刷新")
+            for control in (self.auto_button, self.follow_button, self.tray_toggle, self.send_button,
+                            self.image_upload_button, self.return_button, self.image_return_button):
+                control.setEnabled(False)
+        self.eject_button.setVisible(self.removal != "safe_to_unplug")
+        self.eject_button.setText("重新检查" if self.removal == "eject_unconfirmed" else "安全拔出")
+        self.eject_button.setEnabled(not self.system_pauses and not self.quitting and self.removal != "ejecting")
+        self.resume_button.setVisible(bool(self.removal))
+        self.resume_button.setEnabled(not self.system_pauses and not self.quitting and self.removal != "ejecting")
         self.badge.setText(text)
         self.tray.setToolTip(f"墨水屏控制台 · {text}")
 
     def stop_external(self):
+        if self.removal:
+            self.notice.setText(notice("CTL-010"))
+            return False
         if self.transport_lock is not None:
             self.stop_updates()
         else:
@@ -1482,7 +1668,7 @@ class MainWindow(QMainWindow):
             if not self.tray_hint_shown:
                 self.tray.showMessage("墨水屏控制台", "窗口已收起。右键托盘图标可暂停更新或退出程序。")
                 self.tray_hint_shown = True
-        elif self.worker is not None:
+        elif self.worker is not None or self.eject_worker is not None:
             event.ignore()
             self.quit_app()
         else:
@@ -1505,7 +1691,8 @@ class MainWindow(QMainWindow):
             self.finish_quit()
 
     def finish_quit(self):
-        if self.quit_finished:
+        self.start_eject_when_idle()
+        if self.quit_finished or self.worker is not None or self.eject_worker is not None:
             return
         self.quit_finished = True
         self.release_transport()

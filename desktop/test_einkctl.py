@@ -81,6 +81,29 @@ class PushTests(unittest.TestCase):
     def push(self, path=None):
         return self.invoke("push", str(path or self.path))
 
+    def test_safe_removal_blocks_standalone_and_cancels_old_wait_after_resume(self):
+        gate = backend.removal_file()
+        gate.write_text('{"blocked":true,"generation":"a"}', encoding="utf8")
+        self.assertEqual(self.invoke("status")[1]["status"], "eject_unconfirmed")
+        self.assertEqual(self.invoke("push", str(self.path), "--wait", "120")[1]["code"], "CTL-010")
+        self.serial.assert_not_called()
+        gate.write_text('{"blocked":false,"generation":"a"}', encoding="utf8")
+        with patch.object(einkctl.time, "sleep", side_effect=lambda _: gate.write_text(
+            '{"blocked":false,"generation":"b"}', encoding="utf8"
+        )), patch.object(einkctl, "push_frame", return_value={"status": "cooldown", "retry_after_s": 1}) as push:
+            self.assertEqual(self.invoke("push", str(self.path), "--wait", "120")[1]["code"], "CTL-010")
+            push.assert_called_once()
+
+    def test_sleep_requires_device_reply_and_successful_close(self):
+        self.device.readline.side_effect = [s.encode() for s in (backend.READY, backend.CAPABILITIES, "SLEEPING")]
+        backend.sleep_display("COM9", backend.BAUDRATE)
+        self.assertEqual([c.args[0] for c in self.device.write.call_args_list], [b"\nHELLO\n", b"CAPS\n", b"SLEEP\n"])
+        self.device.close.assert_called_once()
+        self.device.readline.side_effect = [s.encode() for s in (backend.READY, backend.CAPABILITIES, "SLEEPING")]
+        self.device.close.side_effect = OSError("port still open")
+        with self.assertRaises(OSError):
+            backend.sleep_display("COM9", backend.BAUDRATE)
+
     def test_status_observes_port_and_transport_without_creating_state(self):
         code, result = self.invoke("status")
         self.assertEqual((code, result["status"], result["controller"], result["port"]),

@@ -106,6 +106,116 @@ class DesktopControlTests(unittest.TestCase):
         self.assertEqual(self.sender.call_count, 1)
         self.assertGreaterEqual(self.state.remaining(), 179)
 
+    def test_eject_drains_active_frame_blocks_all_sends_and_restores_follow(self):
+        entered, finish = threading.Event(), threading.Event()
+        def send(*args, on_payload_start, **kwargs):
+            on_payload_start()
+            entered.set()
+            if not finish.wait(3):
+                raise AssertionError("Frame did not finish")
+            return 2.5
+        self.sender.side_effect = send
+        w = self.window
+        with patch.object(backend, "sleep_display") as sleep:
+            w.start_updates()
+            self.pump_until(entered.is_set)
+            w.eject_button.click()
+            self.assertEqual(w.cli_status()["status"], "ejecting")
+            sleep.assert_not_called()
+            self.assertFalse(w.resume_button.isEnabled())
+            replies = []
+            w.control_from_cli({"command": "eject"}, replies.append)
+            for cmd in ("follow", "refresh", "queue", "restore", "takeover"):
+                w.control_from_cli({"command": cmd}, replies.append)
+                self.assertEqual(replies.pop()["code"], "CTL-010")
+            w.push_from_cli(bytes(backend.FRAME_BYTES), replies.append)
+            self.assertEqual(replies.pop()["code"], "CTL-010")
+            finish.set()
+            self.pump_until(lambda: bool(replies))
+            self.assertTrue(replies[0]["safe_to_unplug"])
+            self.assertEqual(w.update_count, 1)
+            sleep.assert_called_once_with("COM9", w.settings.baudrate)
+            with backend.acquire_watch_lock():
+                self.assertEqual(w.cli_status()["status"], "safe_to_unplug")
+            w.resume_button.click()
+            self.assertTrue(w.automatic)
+            self.assertGreater(self.state.remaining(), 0)
+            self.assertEqual(self.sender.call_count, 1)
+
+    def test_failed_eject_survives_restart_and_requires_explicit_resume(self):
+        w = self.window
+        with patch.object(backend, "sleep_display", side_effect=TimeoutError("No SLEEPING")):
+            replies = []
+            w.eject(replies.append)
+            self.pump_until(lambda: bool(replies))
+            self.assertFalse(replies[0]["safe_to_unplug"])
+            self.assertEqual(w.cli_status()["status"], "eject_unconfirmed")
+        w.settings.start_updates = True
+        other = app.MainWindow(initial_preview=False)
+        try:
+            QTest.qWait(160)
+            self.assertFalse(other.automatic)
+            self.assertFalse(other.send_button.isEnabled())
+            self.assertTrue(other.preview_button.isEnabled())
+            with patch.object(backend, "sleep_display"):
+                other.eject_button.click()
+                self.pump_until(lambda: other.removal == "safe_to_unplug")
+            with patch.object(backend, "resolve_port", side_effect=backend.serial.SerialException("unplugged")):
+                self.assertFalse(other.cli_status()["safe_to_unplug"])
+                other.resume_button.click()
+                self.assertTrue(backend.removal_record()["blocked"])
+            other.resume_button.click()
+            self.assertIsNone(other.removal)
+            self.assertFalse(other.automatic)
+            self.sender.assert_not_called()
+        finally:
+            other.timer.stop()
+            other.tray.hide()
+            other.deleteLater()
+
+    def test_eject_cancels_queued_image_without_replaying_it_on_resume(self):
+        w = self.window
+        self.state.hold(60)
+        self.assertEqual(w.submit_image(bytes(backend.FRAME_BYTES)), "accepted")
+        self.assertEqual(w.pending_kind, "image")
+        with patch.object(backend, "sleep_display"):
+            w.eject_button.click()
+            self.pump_until(lambda: w.removal == "safe_to_unplug")
+        self.assertFalse(w.pending_kind)
+        w.resume_button.click()
+        self.state.hold(0)
+        w.tick()
+        self.assertFalse(w.automatic)
+        self.assertIsNone(w.worker)
+        self.sender.assert_not_called()
+
+    def test_overview_controls_stay_legible_when_window_shrinks(self):
+        w = self.window
+        w.setStyleSheet(app.STYLE)
+        w.show()
+        w.confirmed_label.setText("2026-01-02 08:30:00\n耗时 2.50 秒 · 本次已更新 3 次")
+        for width, height in ((1220, 850), (860, 560)):
+            w.resize(width, height)
+            qt_app.processEvents()
+            controls = [w.auto_button, w.send_button, w.preview_button, w.return_button,
+                        w.confirmed_label, w.summary]
+            for widget in controls:
+                needed = widget.heightForWidth(widget.width()) if widget.hasHeightForWidth() else widget.sizeHint().height()
+                self.assertGreaterEqual(widget.height(), needed)
+            for before, after in zip(controls, controls[1:]):
+                if before.y() == after.y():
+                    self.assertGreater(after.x() - before.geometry().right(), 2)
+                else:
+                    self.assertGreater(after.y() - before.geometry().bottom(), 2)
+            self.assertEqual(w.control_scroll.horizontalScrollBar().maximum(), 0)
+            self.assertLess(w.screen.geometry().bottom(), w.preview_caption.y())
+        bar = w.control_scroll.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        bar.setValue(bar.maximum())
+        export = next(b for b in w.control_scroll.findChildren(app.QPushButton) if b.text() == "导出当前预览")
+        pos = export.mapTo(w.control_scroll.viewport(), export.rect().bottomRight())
+        self.assertTrue(w.control_scroll.viewport().rect().contains(pos))
+
     def test_timetable_timeout_keeps_confirmed_frame_until_automatic_retry(self):
         self.window.settings.dashboard_style = "timetable"
         lesson = {"date": "2026-11-30", "course": "版画入门", "room": "纸艺室",

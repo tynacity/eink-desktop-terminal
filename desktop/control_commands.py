@@ -31,6 +31,8 @@ def add_controls(commands):
     for name, help_text in (
         ("follow", "Switch to the live Codex dashboard and start automatic updates"),
         ("pause", "Pause updates and cancel queued work; an active transfer can finish"),
+        ("eject", "Block transmissions and wait for the display to confirm sleep before unplugging"),
+        ("resume", "Allow transmissions again and restore the previous update mode"),
         ("restore", "Return from an image to the dashboard and restore the previous update mode"),
         ("cancel", "Cancel a queued frame"), ("quit", "Gracefully exit the desktop controller"),
         ("takeover", "Request that the legacy watcher stop and observe its handover cooldown"),

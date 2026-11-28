@@ -84,6 +84,7 @@ def run():
         print(f"Prepared {len(frames)} preview images in {folder}.")
         return
     with main.acquire_watch_lock():
+        main.require_transfers_enabled()
         port = main.resolve_port(args.port)
         completed = False
         try:

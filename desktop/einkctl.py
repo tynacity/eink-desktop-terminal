@@ -175,7 +175,7 @@ def control(request):
         return {"status": "invalid_request", "message": "Control request is too large."}
     path = DATA_DIR / "control-panel.lock"
     started = None
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + (75 if request["command"] == "eject" else 15)
     while True:
         sock = QLocalSocket()
         sock.connectToServer(pipe_name(DATA_DIR, "control"))
@@ -198,7 +198,8 @@ def control(request):
                     return {"status": "not_sent", "code": "CTL-004", "message": str(error)}
             elif probe.error() == QLockFile.LockError.LockFailedError:
                 # Allow a concurrently starting panel to publish its command endpoint.
-                deadline = min(deadline, time.monotonic() + 4)
+                if request["command"] != "eject":
+                    deadline = min(deadline, time.monotonic() + 4)
             else:
                 return {"status": "not_sent", "code": "CTL-004", "message": "Cannot inspect the controller lock."}
         if time.monotonic() >= deadline:
@@ -286,6 +287,9 @@ def status_snapshot(settings, state, controller, busy=False, owns_transport=Fals
         status, result["message"], result["code"] = "unknown", state.warning, "STORE-006"
     elif remaining:
         status = "cooldown"
+    if backend.removal_record().get("blocked"):
+        status = "eject_unconfirmed"
+        result["safe_to_unplug"] = False
     return dict(result, status=status)
 
 
@@ -297,7 +301,8 @@ def get_status():
             sock.connectToServer(pipe_name(DATA_DIR, "status"))
             if sock.waitForConnected(1000):
                 result = read_reply(sock, 3)
-                if result["status"] not in ("ready", "busy", "cooldown", "offline", "port_required", "unknown"):
+                if result["status"] not in ("ready", "busy", "cooldown", "offline", "port_required", "unknown",
+                                            "ejecting", "safe_to_unplug", "eject_unconfirmed"):
                     raise ValueError("Invalid controller status.")
                 return result
             if sock.error() == QLocalSocket.LocalSocketError.SocketAccessError:
@@ -318,6 +323,8 @@ def get_status():
 
 
 def push_frame(payload):
+    if backend.removal_record().get("blocked"):
+        return {"status": "not_sent", "code": "CTL-010"}
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     # Use the same instance lock as the GUI. Only its owner may access the
     # desktop refresh state; otherwise submit to that owner's local endpoint.
@@ -366,8 +373,14 @@ def push_image(path, fit, wait=0, queue=False, **options):
 
 
 def with_wait(attempt, wait):
+    generation = backend.removal_record().get("generation")
     deadline = time.monotonic() + wait
     while True:
+        current = backend.removal_record()
+        if current.get("blocked"):
+            return {"status": "not_sent", "code": "CTL-010"}
+        if current.get("generation") != generation:
+            return {"status": "not_sent", "code": "CTL-010", "message": "安全拔出时已取消此前的刷新请求。"}
         result = attempt()
         if result["status"] not in ("busy", "cooldown"):
             return result

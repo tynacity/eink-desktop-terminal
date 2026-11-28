@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import json
 import msvcrt
 import os
 from pathlib import Path
@@ -39,6 +40,27 @@ CODEX_LABELS = {"idle": "无动态", "working": "工作中", "confirm": "需要�
 
 class FrameUnconfirmedError(RuntimeError):
     """Payload transmission began, but the final display result is unknown."""
+
+
+def removal_file():
+    return WATCH_LOCK.with_name("safe-removal.json")
+
+
+def removal_record():
+    try:
+        record = json.loads(removal_file().read_text(encoding="utf-8"))
+        if isinstance(record, dict) and type(record.get("blocked")) is bool:
+            return record
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        pass
+    return {"blocked": True}
+
+
+def require_transfers_enabled():
+    if removal_record().get("blocked"):
+        raise tagged(RuntimeError("传输已暂停。请先恢复连接。"), "CTL-010")
 
 
 def collect_status():
@@ -413,18 +435,37 @@ def handshake(device):
     raise tagged(TimeoutError("No EINK1 handshake. Check the port, baud rate and receiver firmware."), "EPD-001")
 
 
+def serial_device(port_name, baudrate):
+    device = serial.Serial(port=None, baudrate=baudrate, timeout=0.2, write_timeout=5)
+    device.dtr = False
+    device.rts = False
+    device.port = port_name
+    return device
+
+
+def sleep_display(port_name, baudrate):
+    device = serial_device(port_name, baudrate)
+    try:
+        device.open()
+        handshake(device)
+        device.write(b"CAPS\n")
+        wait_for_line(device, CAPABILITIES, 3)
+        device.write(b"SLEEP\n")
+        wait_for_line(device, "SLEEPING", 20)
+    finally:
+        device.close()
+
+
 def send_frame(port_name, payload, refresh="full", baudrate=BAUDRATE, on_payload_start=None,
                should_abort=None):
     if len(payload) != FRAME_BYTES:
         raise ValueError(f"Expected {FRAME_BYTES} payload bytes.")
     if refresh not in REFRESH_COMMANDS:
         raise ValueError(f"Unknown refresh mode: {refresh}")
+    require_transfers_enabled()
     frame_id = secrets.randbits(32)
     crc = zlib.crc32(payload)
-    device = serial.Serial(port=None, baudrate=baudrate, timeout=0.2, write_timeout=5)
-    device.dtr = False
-    device.rts = False
-    device.port = port_name
+    device = serial_device(port_name, baudrate)
     payload_started = False
     try:
         device.open()
@@ -433,6 +474,7 @@ def send_frame(port_name, payload, refresh="full", baudrate=BAUDRATE, on_payload
             device.write(b"CAPS\n")
             wait_for_line(device, CAPABILITIES, 3)
         command = REFRESH_COMMANDS[refresh]
+        require_transfers_enabled()
         device.write(f"{command} {frame_id} {len(payload)} {crc:08X}\n".encode("ascii"))
         wait_for_line(device, f"SEND {frame_id}", 3)
         started = time.monotonic()
@@ -495,7 +537,7 @@ def request_stop():
 
 def wait_or_stop(seconds):
     deadline = time.monotonic() + seconds
-    while not STOP_FILE.exists():
+    while not STOP_FILE.exists() and not removal_record().get("blocked"):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return
@@ -508,7 +550,7 @@ def run_watch(args):
     connection = None
     last_error = None
     watch_log(f"WATCH START pid={os.getpid()} interval={args.interval}s port={args.port}")
-    while not STOP_FILE.exists():
+    while not STOP_FILE.exists() and not removal_record().get("blocked"):
         try:
             port = resolve_port(args.port)
         except serial.SerialException as error:
@@ -528,7 +570,7 @@ def run_watch(args):
             continue
 
         payload = prepare_frame(args.image, args.interval)
-        if STOP_FILE.exists():
+        if STOP_FILE.exists() or removal_record().get("blocked"):
             break
         try:
             send_frame(port, payload, refresh=args.refresh, baudrate=args.baudrate)
@@ -578,6 +620,8 @@ def main():
         if args.stop:
             request_stop()
             return
+        if not args.preview_only:
+            require_transfers_enabled()
         if args.watch and not args.preview_only:
             with acquire_watch_lock():
                 STOP_FILE.unlink(missing_ok=True)

@@ -6,7 +6,7 @@ import zlib
 
 import serial
 
-from main import BAUDRATE, CAPABILITIES, FRAME_BYTES, READY, handshake
+from main import BAUDRATE, CAPABILITIES, FRAME_BYTES, READY, acquire_watch_lock, handshake, require_transfers_enabled
 
 
 def expect(device, expected, timeout=5):
@@ -27,6 +27,12 @@ def main():
     parser.add_argument("--baud", type=int, default=BAUDRATE)
     parser.add_argument("--refresh-modes", action="store_true", help="Check fast/partial firmware extensions")
     args = parser.parse_args()
+    with acquire_watch_lock():
+        require_transfers_enabled()
+        check(args)
+
+
+def check(args):
     device = serial.Serial(port=None, baudrate=args.baud, timeout=0.2, write_timeout=5)
     device.dtr = False
     device.rts = False
