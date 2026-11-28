@@ -206,10 +206,12 @@ class LogStream(io.TextIOBase):
         pass
 
 
-def load_timetable(captured_at):
+def load_timetable(captured_at, *, data_dir=None):
     folder = backend.APP_DIR.parent / "agenda"
     command = ([str(folder / "agendactl.exe")] if getattr(sys, "frozen", False) else
                [sys.executable, str(folder / "agendactl.py")])
+    if data_dir is not None:
+        command.extend(["--data-dir", str(data_dir)])
     result = subprocess.run([*command, "screen", "--at", captured_at.isoformat(timespec="seconds")],
                             capture_output=True, encoding="utf-8", timeout=12,
                             creationflags=subprocess.CREATE_NO_WINDOW)

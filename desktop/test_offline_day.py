@@ -1,0 +1,63 @@
+import json
+from datetime import date, datetime
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from zipfile import ZipFile
+
+from PIL import Image
+
+from main import FRAME_BYTES
+from offline_day import export_day, simulate
+
+
+class OfflineDayTests(unittest.TestCase):
+    def test_course_break_and_synced_todo_survive_without_the_agenda(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = root / "agenda"
+            cli = Path(__file__).resolve().parents[1] / "agenda/agendactl.py"
+            seed = root / "sample.json"
+            seed.write_text(json.dumps({
+                "version": 1, "term": {"name": "测试学期", "first_week": 1, "last_week": 1,
+                                        "start_date": "2026-11-30"},
+                "periods": [["09:00", "09:50"], ["10:10", "11:00"]],
+                "courses": [{"key": "studio", "name": "设计基础", "room": "A", "weekday": 1,
+                             "first": 1, "last": 2}]}), encoding="utf8")
+            def agenda(*args):
+                return json.loads(subprocess.check_output([sys.executable, str(cli), "--data-dir", str(store),
+                                                           *args], encoding="utf8"))
+            agenda("import", str(seed))
+            todo = agenda("todo", "add", "带笔记本")["todos"][0]
+            agenda("todo", "done", str(todo["id"]))
+            package = root / "monday.einkday"
+            self.assertEqual(export_day(date(2026, 11, 30), package, store)["minutes"], [0, 540, 660])
+            store.rename(root / "disconnected")
+            frame = lambda h, m: simulate(package, datetime(2026, 11, 30, h, m))[0]
+            before, during, gap, after = [frame(h, m) for h, m in [(8, 59), (9, 0), (9, 55), (11, 0)]]
+            self.assertEqual(len({before, during, after}), 3)
+            self.assertEqual(during, gap)
+            page = Image.frombytes("1", (648, 480), gap)
+            self.assertEqual(page.getpixel((386, 281)), 0)  # Filled checkbox of the saved, completed task.
+            with self.assertRaisesRegex(ValueError, "只适用于"):
+                simulate(package, datetime(2026, 12, 1, 9, 0))
+
+    def test_reconnect_reports_what_was_displayed_while_changes_were_coalesced(self):
+        with TemporaryDirectory() as tmp:
+            package = Path(tmp) / "short.einkday"
+            with ZipFile(package, "w") as z:
+                minutes = [0, 540, 541, 542]
+                z.writestr("manifest.json", json.dumps({"version": 1, "date": "2026-11-30",
+                           "synced_at": "2026-11-29T20:00:00+08:00", "minutes": minutes}))
+                for n, minute in enumerate(minutes):
+                    z.writestr(f"{minute:04d}.bin", bytes([n]) * FRAME_BYTES)
+            start = datetime(2026, 11, 30, 9, 0)
+            frame, view = simulate(package, start.replace(minute=2, second=59), start_at=start)
+            self.assertEqual((frame[0], view["retry_after_s"]), (1, 1))
+            self.assertEqual(view["next_change_at"], "2026-11-30T09:03:00+08:00")
+            frame, view = simulate(package, start.replace(minute=3), start_at=start)
+            self.assertEqual((frame[0], view["retry_after_s"]), (3, 180))
+            self.assertEqual(view["page_from"], "2026-11-30T09:02:00+08:00")
+            self.assertEqual(view["displayed_at"], "2026-11-30T09:03:00+08:00")

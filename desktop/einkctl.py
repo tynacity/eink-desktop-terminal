@@ -4,6 +4,7 @@ import base64
 from collections import deque
 from contextlib import redirect_stdout
 from dataclasses import replace
+from datetime import date, datetime
 import hashlib
 import json
 import math
@@ -25,6 +26,7 @@ from app_runtime import DATA_DIR, DRAFT_FILE, LOG_FILE, FrameWorker, RefreshStat
 from control_commands import OPTIONS, add_controls, image_options, settings_record, todo_reply
 from shared_todos import TodoStore
 from image_processing import image_frame, load_image
+from offline_day import export_day, simulate
 from terminal_errors import CATALOG, JsonParser, catalog_result, code_for, describe, tagged
 
 
@@ -416,6 +418,18 @@ def save_export(frame, destination):
 
 def run_command(args):
     name = args.command
+    if name == "offline":
+        try:
+            if args.operation == "export":
+                return export_day(args.date, args.output, args.data_dir)
+            if args.package.resolve() == args.output.resolve():
+                raise ValueError("请将预览图保存到另一个文件。")
+            frame, playback = simulate(args.package, args.at, start_at=args.start, interval=args.interval)
+            return {**save_export(frame, args.output), **playback}
+        except ValueError as error:
+            code = code_for(error, "INPUT-001")
+            return {"status": "invalid_request" if code.startswith("INPUT-") else "not_sent",
+                    "code": code, "message": str(error)}
     if name == "errors":
         try:
             return {"status": "ok", **catalog_result(args.code)}
@@ -493,6 +507,18 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("errors", help="查询错误码").add_argument("code", nargs="?")
     commands.add_parser("status", help="Report port, availability, cooldown and last confirmed frame")
+    offline = commands.add_parser("offline", help="导出一天的离线课表，在电脑上模拟换页")
+    modes = offline.add_subparsers(dest="operation", required=True)
+    export = modes.add_parser("export", help="导出指定日期的课程与已同步的待办")
+    export.add_argument("date", type=date.fromisoformat, metavar="YYYY-MM-DD")
+    export.add_argument("--output", type=Path, required=True, metavar="FILE.einkday")
+    export.add_argument("--data-dir", type=Path, help="读取个人终端的其他数据目录")
+    replay = modes.add_parser("simulate", help="按模拟时间选页并导出预览")
+    replay.add_argument("package", type=Path)
+    replay.add_argument("--at", type=datetime.fromisoformat, required=True)
+    replay.add_argument("--start", type=datetime.fromisoformat, help="从该时刻开始离线显示，默认当日零点")
+    replay.add_argument("--interval", type=int, default=180, help="两次全刷之间的秒数")
+    replay.add_argument("--output", type=Path, required=True, metavar="FILE.png")
     push = commands.add_parser("push", help="Push one image")
     push.add_argument("image", type=Path)
     image_options(push)

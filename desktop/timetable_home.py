@@ -78,7 +78,7 @@ def duration(minutes):
     return f"{hours}h {mins}m" if mins else f"{hours}h"
 
 
-def focus(page, data, now, item):
+def focus(page, data, now, item, *, offline=False):
     draw = ImageDraw.Draw(page)
     state = data["state"]
     intro = detail = relative = place = when = ""
@@ -93,7 +93,7 @@ def focus(page, data, now, item):
         current = item["kind"] == "course" and data.get("current") is not None
         if item["kind"] == "course":
             intro = "正在上课" if current else "下一节课"
-            if current and data.get("period") is not None:
+            if current and data.get("period") is not None and not offline:
                 detail = f"第 {data['period']} 节"
             if item.get("changed"):
                 detail = (detail + " · 调课").lstrip(" ·")
@@ -108,11 +108,11 @@ def focus(page, data, now, item):
                     detail = "课已上完"
         if start.date() != now.date():
             detail = f"{start.month}/{start.day} {DAYS[start.weekday()]}" + (f" · {detail}" if detail else "")
-        if end and start <= now < end:
+        if not offline and end and start <= now < end:
             relative = "余 " + duration(int((end - now).total_seconds() // 60))
             elapsed = (now - start) / (end - start)
             draw.rectangle((LEFT, 221, LEFT + round((RIGHT - LEFT) * elapsed), 224), fill=0)
-        elif start.date() == now.date() and now < start:
+        elif not offline and start.date() == now.date() and now < start:
             distance = duration(int((start - now).total_seconds() // 60))
             if item["kind"] == "course":
                 relative = distance + " 后"
@@ -236,38 +236,47 @@ def draw_metrics(page, status):
             draw.rectangle((max(left, marker - 1), 455, marker, 465), fill=0)
 
 
-def render_home(status, now, data, size, dark_header, border, show_metrics, todos, avatar_path, agent_label):
+def render_home(status, now, data, size, dark_header, border, show_metrics, todos, avatar_path, agent_label,
+                *, offline_synced_at=None):
     with Image.open(BASE) as template:
         page = template.copy()
     now = now.replace(tzinfo=None, second=0, microsecond=0)
     draw = ImageDraw.Draw(page)
     if not border:
         draw.rectangle((6, 6, 641, 473), outline=1)
-    text(page, LEFT, 44, now.strftime("%H:%M"), 60, NUMBERS)
-    text(page, 220, 30, f"{now.month}月{now.day}日", 24, BOLD)
     weekday = DAYS[now.weekday()]
     if data.get("week") and data["state"] not in ("unrecorded", "ended"):
         weekday += f"  ·  第 {data['week']} 周"
-    text(page, 220, 57, weekday, 17)
-    if avatar_path:
+    if offline_synced_at is not None:
+        draw.rectangle((12, 10, 636, 78), fill=1)
+        text(page, LEFT, 44, f"{now.month}月{now.day}日", 44, BOLD)
+        text(page, 270, 47, weekday, 20)
+        text(page, RIGHT, 44, "离线课表", 22, BOLD, right=True)
+    else:
+        text(page, LEFT, 44, now.strftime("%H:%M"), 60, NUMBERS)
+        text(page, 220, 30, f"{now.month}月{now.day}日", 24, BOLD)
+        text(page, 220, 57, weekday, 17)
+    if offline_synced_at is None and avatar_path:
         with Image.open(avatar_path) as avatar:
             page.paste(avatar, (458, 16))
         confirm = agent_label == "需要确认"
         if confirm:
             draw.rounded_rectangle((525, 42, RIGHT, 70), radius=3, fill=0)
         text(page, 532, 56, agent_label, 22, BOLD, white=confirm)
-    else:
+    elif offline_synced_at is None:
         draw.rectangle((525, 16, RIGHT, 71), fill=1)
         text(page, RIGHT, 44, "课程表", 22, BOLD, right=True)
     if dark_header:
         box = (12, 10, 636, 78)
         page.paste(ImageOps.invert(page.crop(box).convert("L")).convert("1"), box)
     hero = headline(data, now)
-    focus(page, data, now, hero)
+    focus(page, data, now, hero, offline=offline_synced_at is not None)
     draw_todos(page, todos, size)
     draw_agenda(page, following(data, now.isoformat(timespec="minutes"), hero), now, not todos, size)
-    if show_metrics:
+    if show_metrics and offline_synced_at is None:
         draw_metrics(page, status)
     else:
         draw.rectangle((LEFT, 420, RIGHT, 468), fill=1)
+        if offline_synced_at is not None:
+            text(page, LEFT, 446, f"上次同步  {offline_synced_at:%m/%d %H:%M}", 19)
     return page

@@ -45,6 +45,17 @@ V2 首页可以按自然分钟更新。安装支持分钟局刷的接收固件�
 
 个人终端的 `agendactl todo list` 返回固定 ID，可用 `agendactl todo done ID` 勾选。控制台的 `einkctl todo done 1` 沿用从 1 开始的列表序号。两套 CLI 都支持 `list/add/edit/done/undo/remove`。
 
+## 在电脑上模拟离线课表
+
+`offline export` 把指定日期的课前、上课和课后画面存入一个文件。页面保留课程、教室、最近同步的待办和同步时间。连排课程在课间继续显示「正在上课」。导出后可以关闭个人终端，把文件带到另一台电脑模拟换页。
+
+```powershell
+& $python desktop/einkctl.py offline export 2026-11-30 --output monday.einkday
+& $python desktop/einkctl.py offline simulate monday.einkday --at 2026-11-30T15:55 --output monday.png
+```
+
+时间按北京时间解释。用 `--start` 指定设备开始独立供电并显示当时课表的时刻，默认从当天零点算起。`--interval` 设置全刷间隔，默认 180 秒。JSON 中的 `displayed_at`、`crc32` 和 `retry_after_s` 给出模拟屏的上次换页、画面校验值和剩余等待时间。间隔内有多次变化时，到点直接显示最新一页。当前交付为电脑模拟，设备独立运行仍需固件和独立供电验收。
+
 ## Codex 状态
 
 测试范围为本项目的 Codex Desktop 主对话。多个对话同时活动时，优先呈现「需要确认」，其后是「工作中」。控制台随事件更新，V2 首页在整分钟显示最新头像。`einkctl status` 中的 `codex.scope`、`project`、`working_threads`、`waiting_threads` 和 `pending_questions` 分别给出范围、目录、工作对话数、待答对话数和未答问题数。`last_displayed_codex` 是实屏最近确认的头像。
