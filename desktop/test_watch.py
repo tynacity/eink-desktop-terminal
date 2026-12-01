@@ -35,6 +35,7 @@ class WatchTimingTests(unittest.TestCase):
         )
         self.stack.enter_context(redirect_stdout(StringIO()))
         self.stack.enter_context(patch.object(main, "STOP_FILE", self.stop_file))
+        self.stack.enter_context(patch.object(main, "WATCH_LOCK", folder / "watcher.lock"))
         self.stack.enter_context(patch.object(main.time, "monotonic", lambda: self.clock.now))
         self.stack.enter_context(patch.object(main.time, "sleep", self.clock.sleep))
         self.stack.enter_context(patch.object(main, "prepare_frame", return_value=b"snapshot"))
@@ -102,6 +103,10 @@ class WatchTimingTests(unittest.TestCase):
 
 
 class ConnectionTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(main, "WATCH_LOCK", Path(directory) / "watcher.lock"))
+
     def test_single_frame_refuses_to_interrupt_running_watcher(self):
         with TemporaryDirectory() as temporary:
             with patch.object(main, "WATCH_LOCK", Path(temporary) / "lock"), \

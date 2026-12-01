@@ -1,4 +1,4 @@
-"""Read Codex Desktop's project index and tail the matching main-chat rollouts."""
+"""Follow active main chats in the current user's Codex Desktop."""
 
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -12,7 +12,7 @@ import time
 
 import psutil
 from PySide6.QtCore import QThread, Signal
-from codex_hook import local_path
+from codex_hook import desktop_origin, local_path
 
 
 PRIORITY = {"idle": 0, "working": 1, "confirm": 2}
@@ -30,6 +30,7 @@ class Snapshot:
     working_threads: int = 0
     waiting_threads: int = 0
     pending_questions: int = 0
+    project: str = ""
 
 
 class Turn:
@@ -162,9 +163,8 @@ def desktop_server():
 class CodexMonitor(QThread):
     changed = Signal(object)
 
-    def __init__(self, project, parent=None):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.project = local_path(project)
         self.home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         self.latest = Snapshot()
         self.ready = threading.Event()
@@ -180,17 +180,16 @@ class CodexMonitor(QThread):
         path = self.home / "state_5.sqlite"
         db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.25)
         try:
-            project = str(self.project)
-            extended = "\\\\?\\UNC\\" + project[2:] if project.startswith("\\\\") else "\\\\?\\" + project
-            rows = db.execute("""SELECT id, rollout_path FROM threads WHERE archived=0
-                AND source='vscode' AND originator='Codex Desktop' AND updated_at >= ?
-                AND cwd COLLATE NOCASE IN (?, ?)""", (int(since)-1, project, extended))
+            rows = db.execute("""SELECT id, rollout_path, cwd, originator FROM threads
+                WHERE archived=0 AND source='vscode' AND updated_at >= ?""", (int(since)-1,))
             root = local_path(self.home / "sessions")
             files = {}
-            for key, name in rows:
+            for key, name, cwd, originator in rows:
+                if not name:
+                    continue
                 path = local_path(name)
-                if path.is_relative_to(root):
-                    files[key] = path
+                if path.is_relative_to(root) and desktop_origin(originator, path, key):
+                    files[key] = (path, str(cwd or ""))
             return files
         finally:
             db.close()
@@ -212,7 +211,7 @@ class CodexMonitor(QThread):
                     if time.monotonic() >= next_index:
                         paths = self.indexed(since)
                         readers = {key: readers[key] if key in readers and readers[key].path == path
-                                   else Rollout(path) for key, path in paths.items()}
+                                   else Rollout(path) for key, (path, _) in paths.items()}
                         next_index = time.monotonic() + 3
                     choices = []
                     read_error = False
@@ -225,10 +224,11 @@ class CodexMonitor(QThread):
                             read_error = True
                             continue
                         t = reader.turn
-                        choices.append(Snapshot(t.state, key, t.updated, "本项目 Codex 主对话",
-                                                turn_id=t.turn or "", pending_questions=len(t.pending)))
+                        choices.append(Snapshot(t.state, key, t.updated, "本机 Codex 桌面对话",
+                                                turn_id=t.turn or "", pending_questions=len(t.pending),
+                                                project=paths[key][1]))
                     latest = max(choices, key=lambda s: (PRIORITY[s.state], s.updated_at),
-                                 default=Snapshot(detail="本项目暂无任务事件"))
+                                 default=Snapshot(detail="本机暂无任务事件"))
                     self.publish(replace(latest, working_threads=sum(s.state == "working" for s in choices),
                                          waiting_threads=sum(s.state == "confirm" for s in choices),
                                          pending_questions=sum(s.pending_questions for s in choices),

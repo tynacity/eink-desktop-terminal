@@ -57,11 +57,13 @@ def diagnostic_result(result):
     return result
 
 
-def worker_reply(kind, message, elapsed, payload, issue_code=None):
+def worker_reply(kind, message, elapsed, payload, issue_code=None, retry_after_s=0):
     if kind == "confirmed":
         return {"status": "confirmed", "crc32": f"{zlib.crc32(payload):08X}",
                 "elapsed_s": round(elapsed, 3), "message": message,
                 **({"warning": describe(issue_code)} if issue_code else {})}
+    if kind == "waiting" and issue_code == "CTL-002":
+        return {"status": "cooldown", "code": issue_code, "message": message, "retry_after_s": retry_after_s}
     return {"status": "unconfirmed" if kind == "unconfirmed" else "not_sent",
             "message": message, **({"code": issue_code} if issue_code else {})}
 
@@ -349,7 +351,8 @@ def push_frame(payload):
             worker = FrameWorker(settings, state, send=True, payload=payload)
             result = {}
             worker.log.connect(lambda line: print(line, file=sys.stderr, flush=True))
-            worker.result.connect(lambda kind, msg, sec: result.update(worker_reply(kind, msg, sec, payload, worker.issue_code)))
+            worker.result.connect(lambda kind, msg, sec: result.update(
+                worker_reply(kind, msg, sec, payload, worker.issue_code, worker.refresh_state.remaining())))
             worker.run()
             if result.get("status") == "confirmed":
                 try:
@@ -422,6 +425,11 @@ def run_command(args):
         try:
             if args.operation == "export":
                 return export_day(args.date, args.output, args.data_dir)
+            if args.operation in ("install", "start", "status"):
+                request = {"command": name, "operation": args.operation}
+                if args.operation == "install":
+                    request["package"] = str(args.package.resolve())
+                return control(request)
             if args.package.resolve() == args.output.resolve():
                 raise ValueError("请将预览图保存到另一个文件。")
             frame, playback = simulate(args.package, args.at, start_at=args.start, interval=args.interval)
@@ -507,8 +515,11 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("errors", help="查询错误码").add_argument("code", nargs="?")
     commands.add_parser("status", help="Report port, availability, cooldown and last confirmed frame")
-    offline = commands.add_parser("offline", help="导出一天的离线课表，在电脑上模拟换页")
+    offline = commands.add_parser("offline", help="导出、写入和显示一天的离线课表")
     modes = offline.add_subparsers(dest="operation", required=True)
+    modes.add_parser("install", help="将课表保存到设备").add_argument("package", type=Path)
+    modes.add_parser("start", help="同步北京时间并开始离线换页")
+    modes.add_parser("status", help="读取设备上已存的课表、当前画面和剩余等待时间")
     export = modes.add_parser("export", help="导出指定日期的课程与已同步的待办")
     export.add_argument("date", type=date.fromisoformat, metavar="YYYY-MM-DD")
     export.add_argument("--output", type=Path, required=True, metavar="FILE.einkday")

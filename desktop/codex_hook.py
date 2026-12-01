@@ -1,4 +1,4 @@
-"""Observe project-local Codex permission checks without participating in decisions."""
+"""Observe local Codex Desktop permission checks without participating in decisions."""
 
 from contextlib import closing
 from datetime import datetime, timezone
@@ -17,21 +17,33 @@ def local_path(value):
     return Path(name.removeprefix("\\\\?\\")).resolve()
 
 
-def record_permission(event, project, home, database):
+def desktop_origin(originator, path, thread):
+    if originator is None:
+        try:
+            with path.open("rb") as stream:
+                row = json.loads(stream.readline(1024 * 1024))
+            meta = row.get("payload", {})
+            if row.get("type") != "session_meta" or meta.get("id") != thread:
+                return False
+            originator = meta.get("originator")
+        except (OSError, ValueError, AttributeError):
+            return False
+    return originator in ("Codex Desktop", "codex_work_desktop")
+
+
+def record_permission(event, home, database):
     if event.get("hook_event_name") != "PermissionRequest" or not event.get("cwd"):
-        return
-    if local_path(event["cwd"]) != local_path(project):
         return
     thread = str(UUID(event["session_id"]))
     turn = str(UUID(event["turn_id"]))
     index = local_path(home / "state_5.sqlite").as_uri() + "?mode=ro"
     with closing(sqlite3.connect(index, uri=True, timeout=0.25)) as db:
-        row = db.execute("""SELECT cwd, rollout_path FROM threads WHERE id=? AND archived=0
-            AND source='vscode' AND originator='Codex Desktop'""", (thread,)).fetchone()
-    if not row or local_path(row[0]) != local_path(project):
+        row = db.execute("""SELECT cwd, rollout_path, originator FROM threads WHERE id=? AND archived=0
+            AND source='vscode'""", (thread,)).fetchone()
+    if not row or local_path(row[0]) != local_path(event["cwd"]):
         return
     path = local_path(row[1])
-    if not path.is_relative_to(local_path(home / "sessions")):
+    if not path.is_relative_to(local_path(home / "sessions")) or not desktop_origin(row[2], path, thread):
         return
     if event.get("transcript_path") and local_path(event["transcript_path"]) != path:
         return
@@ -59,7 +71,7 @@ if __name__ == "__main__":
     try:
         project_dir = Path(__file__).resolve().parents[1]
         codex_dir = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-        record_permission(json.load(sys.stdin.buffer), project_dir, codex_dir,
+        record_permission(json.load(sys.stdin.buffer), codex_dir,
                           project_dir / "desktop" / "output" / "codex-hook.sqlite3")
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError):
         pass

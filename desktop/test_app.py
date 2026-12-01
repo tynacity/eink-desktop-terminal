@@ -290,7 +290,7 @@ class DesktopControlTests(unittest.TestCase):
         self.addCleanup(status_server.close)
         # Use an isolated IPC endpoint; this child must never open a serial port.
         entry = ("import sys; from pathlib import Path; import einkctl as c; "
-                 "c.DATA_DIR=Path(sys.argv.pop(1)); "
+                 "c.DATA_DIR=Path(sys.argv.pop(1)); c.backend.WATCH_LOCK=c.DATA_DIR/'watcher.lock'; "
                  "c.backend.acquire_watch_lock=lambda: sys.exit(99); sys.exit(c.main())")
         cmd = [sys.executable, "-c", entry, str(folder)]
         push = ["push", str(self.image)]
@@ -332,7 +332,8 @@ class DesktopControlTests(unittest.TestCase):
         server = einkctl.listen_for_controls(self.window, folder, self.window.control_from_cli)
         self.addCleanup(server.close)
         entry = ("import sys; from pathlib import Path; import einkctl as c; "
-                 "c.DATA_DIR=Path(sys.argv.pop(1)); c.start_background_panel=lambda: sys.exit(99); "
+                 "c.DATA_DIR=Path(sys.argv.pop(1)); c.backend.WATCH_LOCK=c.DATA_DIR/'watcher.lock'; "
+                 "c.start_background_panel=lambda: sys.exit(99); "
                  "sys.exit(c.main())")
 
         def run(*args, code=0):

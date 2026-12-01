@@ -92,7 +92,7 @@ class RolloutTests(unittest.TestCase):
         self.reader.poll(0)
         self.assertEqual((self.reader.turn.state, self.reader.turn.turn), ("confirm", "active"))
 
-    def test_project_monitor_keeps_other_working_chat_when_question_turn_finishes(self):
+    def test_machine_monitor_prioritizes_unanswered_chat_across_projects(self):
         home = self.path.parent
         sessions = home / "sessions"
         sessions.mkdir()
@@ -105,14 +105,15 @@ class RolloutTests(unittest.TestCase):
         self.append("response_item", type="function_call_output", call_id="q", output='{"accepted":true}')
         with closing(sqlite3.connect(home / "state_5.sqlite")) as db:
             db.execute("CREATE TABLE threads (id, rollout_path, cwd, source, originator, archived, updated_at)")
-            db.executemany("INSERT INTO threads VALUES (?,?,?,'vscode','Codex Desktop',0,1)",
-                           [("ask", str(self.path), str(home)), ("work", str(work), str(home)),
-                            ("unrelated", str(self.path), str(home / "other"))])
+            db.executemany("INSERT INTO threads VALUES (?,?,?,'vscode',?,0,1)",
+                           [("ask", str(self.path), str(home), "codex_work_desktop"),
+                            ("work", str(work), str(home / "other"), "Codex Desktop"),
+                            ("editor", str(self.path), str(home), "codex_vscode")])
             db.execute("INSERT INTO threads VALUES ('cli',?,?,'cli','codex_cli_rs',0,1)", (str(work), str(home)))
             db.execute("INSERT INTO threads VALUES ('child',?,?,'subagent','Codex Desktop',0,1)", (str(work), str(home)))
             db.execute("INSERT INTO threads VALUES ('archived',?,?,'vscode','Codex Desktop',1,1)", (str(work), str(home)))
             db.commit()
-        monitor = CodexMonitor(home)
+        monitor = CodexMonitor()
         monitor.home = home
         def await_state(state):
             deadline = time.monotonic() + 4
@@ -124,38 +125,45 @@ class RolloutTests(unittest.TestCase):
             monitor.start()
             try:
                 await_state("confirm")
+                self.assertEqual(monitor.latest.project, str(home))
                 self.assertEqual((monitor.latest.working_threads, monitor.latest.waiting_threads,
                                   monitor.latest.pending_questions), (1, 1, 2))
                 self.append("event_msg", type="task_complete", turn_id="ask-turn")
                 await_state("working")
                 self.assertEqual(monitor.latest.thread, "work")
+                self.assertEqual(monitor.latest.project, str(home / "other"))
                 self.assertEqual((monitor.latest.working_threads, monitor.latest.waiting_threads), (1, 0))
+                self.path = work
+                self.reader = Rollout(work)
+                self.append("event_msg", type="task_complete", turn_id="ask-turn")
+                await_state("idle")
             finally:
                 monitor.closed.set()
                 monitor.wait()
 
-    def test_permission_observation_requires_matching_desktop_project_and_turn(self):
+    def test_permission_observation_accepts_an_indexed_chat_in_another_project(self):
         root = self.path.parent
         sessions = root / "sessions"
         sessions.mkdir()
         thread, turn = str(uuid4()), str(uuid4())
         transcript = sessions / f"rollout-date-{thread}.jsonl"
         database = root / "hook.sqlite3"
-        event = {"cwd": str(root), "transcript_path": str(transcript), "session_id": thread,
+        project = root / "other-project"
+        event = {"cwd": str(project), "transcript_path": str(transcript), "session_id": thread,
                  "turn_id": turn, "hook_event_name": "PermissionRequest", "tool_input": {"command": "PRIVATE"}}
         with closing(sqlite3.connect(root / "state_5.sqlite")) as db, db:
             db.execute("CREATE TABLE threads (id, cwd, rollout_path, source, originator, archived)")
             db.execute("INSERT INTO threads VALUES (?, ?, ?, 'cli', 'Codex Desktop', 0)",
-                       (thread, str(root), str(transcript)))
-        record_permission(dict(event, cwd=str(root / "another")), root, root, database)
-        self.assertFalse(database.exists())
-        record_permission(event, root, root, database)
+                       (thread, str(project), str(transcript)))
+        record_permission(event, root, database)
         self.assertFalse(database.exists())
         with closing(sqlite3.connect(root / "state_5.sqlite")) as db, db:
-            db.execute("UPDATE threads SET source='vscode'")
-        record_permission(dict(event, transcript_path=str(sessions / "child.jsonl")), root, root, database)
+            db.execute("UPDATE threads SET source='vscode', originator='codex_work_desktop'")
+        record_permission(dict(event, cwd=str(root)), root, database)
         self.assertFalse(database.exists())
-        record_permission(dict(event, transcript_path=None), root, root, database)
+        record_permission(dict(event, transcript_path=str(sessions / "child.jsonl")), root, database)
+        self.assertFalse(database.exists())
+        record_permission(dict(event, transcript_path=None), root, database)
         self.assertIsNotNone(permission_observed_at(database, thread, turn))
         self.assertIsNone(permission_observed_at(database, thread, str(uuid4())))
         self.assertNotIn(b"PRIVATE", database.read_bytes())

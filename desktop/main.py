@@ -6,6 +6,7 @@ import json
 import msvcrt
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -43,6 +44,14 @@ CODEX_LABELS = {"idle": "无动态", "working": "工作中", "confirm": "需要�
 
 class FrameUnconfirmedError(RuntimeError):
     """Payload transmission began, but the final display result is unknown."""
+
+
+class DeviceCooldown(RuntimeError):
+    code = "CTL-002"
+
+    def __init__(self, state):
+        self.seconds = state["retry_after_s"]
+        super().__init__(f"设备将在 {self.seconds} 秒后允许刷新。")
 
 
 def removal_file():
@@ -296,19 +305,51 @@ def wait_for_line(device, expected, timeout, should_abort=None):
 def handshake(device):
     deadline = time.monotonic() + 15
     next_hello = 0
+    offline = False
     while time.monotonic() < deadline:
         if time.monotonic() >= next_hello:
             device.write(b"\nHELLO\n")
             next_hello = time.monotonic() + 0.5
         line = device.readline().decode("ascii", errors="replace").strip()
-        if line == READY:
+        if line == "OFFLINE EINK1 DAY1":
+            offline = True
+        elif line == READY:
             print(f"[ESP32] {line}", flush=True)
-            return
+            return offline
         if line.startswith("[ERROR] BUSY"):
             raise tagged(RuntimeError(line), "EPD-009")
         if line.startswith("READY "):
             raise tagged(RuntimeError(f"Incompatible firmware: {line}"), "EPD-002")
     raise tagged(TimeoutError("No EINK1 handshake. Check the port, baud rate and receiver firmware."), "EPD-001")
+
+
+def day_response(device, prefix, timeout=12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        line = device.readline().decode("ascii", errors="replace").strip()
+        if line.startswith(prefix + " "):
+            return line.split()[1:]
+        if line.startswith(("ERR ", "[ERROR]")):
+            code = {"ERR DAYDATE": "DAY-004", "ERR DAYSTORE": "DAY-003", "ERR CRC": "EPD-006",
+                    "ERR LENGTH": "EPD-005", "ERR TIMEOUT": "EPD-007"}.get(line, "EPD-010")
+            detail = {"ERR DAYDATE": "请先写入今天或未来一天的课表。",
+                      "ERR DAYSTORE": "设备的课表存储区不可用。"}.get(line, line)
+            raise tagged(RuntimeError(detail), code)
+    raise tagged(TimeoutError("未收到设备回复 " + prefix), "EPD-003")
+
+
+def query_day_state(device, command="DAY?"):
+    device.write((command + "\n").encode("ascii"))
+    fields = day_response(device, "DAYSTATE")
+    if (len(fields) != 9 or fields[0] not in ("0", "1")
+            or not all(re.fullmatch(r"[0-9]{1,10}", fields[i]) for i in (1, 2, 4, 5, 7, 8))
+            or not all(re.fullmatch(r"(?:-|[0-9A-Fa-f]{8})", fields[i]) for i in (3, 6))
+            or int(fields[7]) > 86435 or int(fields[8]) > 32):
+        raise tagged(ValueError("设备返回的离线状态无效。"), "EPD-003")
+    return {"playing": fields[0] == "1", "clock_epoch": int(fields[1]), "day_start": int(fields[2]),
+            "package_crc32": None if fields[3] == "-" else fields[3].upper(), "page_from": int(fields[4]),
+            "displayed_at": int(fields[5]), "displayed_crc32": None if fields[6] == "-" else fields[6].upper(),
+            "retry_after_s": int(fields[7]), "capacity_pages": int(fields[8])}
 
 
 def serial_device(port_name, baudrate):
@@ -346,7 +387,12 @@ def send_frame(port_name, payload, refresh="full", baudrate=BAUDRATE, on_payload
     payload_started = False
     try:
         device.open()
-        handshake(device)
+        if handshake(device) is True:
+            state = query_day_state(device, "DAYLIVE")
+            if state["page_from"]:
+                print(f"[ESP32] 设备最近显示 {state['displayed_crc32']}，剩余等待 {state['retry_after_s']} 秒。", flush=True)
+            if state["retry_after_s"]:
+                raise DeviceCooldown(state)
         if refresh in ("minute_full", "minute_partial"):
             device.write(b"MINUTE?\n")
             try:
@@ -464,6 +510,9 @@ def run_watch(args):
             break
         try:
             send_frame(port, payload, refresh=args.refresh, baudrate=args.baudrate)
+        except DeviceCooldown as error:
+            next_send = time.monotonic() + error.seconds
+            watch_log(str(error))
         except FrameUnconfirmedError as error:
             next_send = time.monotonic() + args.interval
             watch_log(f"UNCONFIRMED: {notice(code_for(error, 'FRAME-001'), error)} Waiting {args.interval}s before a new frame.")

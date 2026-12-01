@@ -2,7 +2,7 @@
 
 import base64
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -177,6 +177,7 @@ class MainWindow(QMainWindow):
         self.automatic = False
         self.worker = None
         self.push_reply = None
+        self.offline_reply = None
         self.preview_reply = None
         self.transport_lock = None
         self.removal = "eject_unconfirmed" if backend.removal_record().get("blocked") else None
@@ -229,7 +230,8 @@ class MainWindow(QMainWindow):
         self.restore_image_editor()
         self.load_recent_uploads()
         self.refresh_controls()
-        if start_enabled and not self.removal and self.settings.start_updates and self.settings.content == "status":
+        if (start_enabled and not self.removal and not self.refresh_state.offline_mode.exists()
+                and self.settings.start_updates and self.settings.content == "status"):
             QTimer.singleShot(100, self.start_updates)
 
     def build_ui(self):
@@ -292,7 +294,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
         agent_row = QHBoxLayout()
-        self.codex_label = label("Codex · 正在读取本项目的任务", "cardTitle", True)
+        self.codex_label = label("Codex · 正在读取本机的对话", "cardTitle", True)
         agent_row.addWidget(self.codex_label, 1)
         self.follow_button = button("跟随 Codex 到墨水屏", self.follow_codex)
         self.follow_button.setEnabled(False)
@@ -610,6 +612,12 @@ class MainWindow(QMainWindow):
         inner.addLayout(form)
         inner.addWidget(label("分钟更新用于课表首页。时钟、待办和状态在整分钟更新，性能栏随全刷更新。", "caption", True))
         layout.addWidget(device_card)
+        offline_card, inner = card("离线课表")
+        for title, operation in (("写入课表文件", "install"), ("开始离线显示", "start"), ("读取设备状态", "status")):
+            inner.addWidget(button(title, lambda checked=False, op=operation: self.offline_action(op)))
+        self.offline_status = label("设备持续供电时会按课表换页。", "caption", True)
+        inner.addWidget(self.offline_status)
+        layout.addWidget(offline_card)
         behavior_card, inner = card("程序行为")
         self.tray_check = QCheckBox("关闭窗口时留在系统托盘，后台继续运行")
         self.start_check = QCheckBox("下次打开此程序时，自动开始更新")
@@ -631,6 +639,16 @@ class MainWindow(QMainWindow):
         outer.addWidget(scroll, 1)
         outer.addLayout(actions)
         return container
+
+    def offline_action(self, operation):
+        request = {"command": "offline", "operation": operation}
+        if operation == "install":
+            path, _ = QFileDialog.getOpenFileName(self, "选择课表文件", "", "离线课表 (*.einkday)")
+            if not path:
+                return
+            request["package"] = path
+        self.control_from_cli(request, lambda result: self.offline_status.setText(
+            result.get("message") or notice(result.get("code", "CTL-001"))))
 
     def build_logs(self):
         page = QWidget()
@@ -915,7 +933,7 @@ class MainWindow(QMainWindow):
             snap = self.codex_monitor.latest
             result["codex"] = {"state": snap.state, "thread_id": snap.thread or None,
                                "updated_at": snap.updated_at or None, "source": snap.detail,
-                               "scope": "project", "project": str(self.codex_monitor.project),
+                               "scope": "machine", "project": snap.project or None,
                                "working_threads": snap.working_threads, "waiting_threads": snap.waiting_threads,
                                "pending_questions": snap.pending_questions, "permission_observed_at": None}
             try:
@@ -966,7 +984,7 @@ class MainWindow(QMainWindow):
         if cmd == "resume":
             self.resume_connection(reply)
             return
-        if self.removal and cmd in ("refresh", "queue", "follow", "restore", "takeover"):
+        if self.removal and cmd in ("refresh", "queue", "follow", "restore", "takeover", "offline"):
             reply({"status": "not_sent", "code": "CTL-010", "message": notice("CTL-010")})
             return
         if cmd == "pause":
@@ -996,6 +1014,18 @@ class MainWindow(QMainWindow):
             return
         elif cmd == "settings":
             self.edit_from_cli(request, reply)
+            return
+        elif cmd == "offline":
+            op = request.get("operation")
+            if (op not in ("install", "start", "status")
+                    or (op == "install" and not isinstance(request.get("package"), str))):
+                reply({"status": "invalid_request", "code": "INPUT-001", "message": "请选择离线课表操作。"})
+                return
+            if not self.acquire_transport():
+                reply({"status": "busy", "message": self.notice.text()})
+                return
+            self.offline_reply = reply
+            self.launch_worker(True, offline_request=request)
             return
         elif cmd in ("restore", "follow"):
             if self.settings.content == "image":
@@ -1087,11 +1117,11 @@ class MainWindow(QMainWindow):
 
     def show_codex(self, snap):
         state = backend.CODEX_LABELS[snap.state]
-        project = self.codex_monitor.project.name
+        project = Path(snap.project).name if snap.project and snap.state != "idle" else "本机"
         source = notice(snap.code, snap.detail) if snap.code else snap.detail
-        detail = f" · {source}" if snap.detail != "本项目 Codex 主对话" else ""
+        detail = f" · {source}" if snap.detail != "本机 Codex 桌面对话" else ""
         self.codex_label.setText(f"Codex · {state}　{project}{detail}")
-        self.codex_label.setToolTip(f"仅跟随本项目的 Codex 主对话\n工作中 {snap.working_threads} · 等待答复 {snap.waiting_threads}"
+        self.codex_label.setToolTip(f"本机所有 Codex 桌面主对话\n工作中 {snap.working_threads} · 等待答复 {snap.waiting_threads}"
                                    f"\n{snap.detail}\n{snap.updated_at}\n{snap.thread}")
         if self.codex_label.property("previous_state") != (snap.state, snap.code):
             self.log_message(f"Codex · {state} · {source}")
@@ -1271,6 +1301,12 @@ class MainWindow(QMainWindow):
         if self.quitting or self.system_pauses or self.automatic or self.external_stop_pending or self.settings.content == "image":
             return
         if self.acquire_transport():
+            try:
+                self.refresh_state.offline_mode.unlink(missing_ok=True)
+            except OSError as error:
+                self.release_transport()
+                self.notice.setText(notice(code_for(error, "STORE-005"), error))
+                return
             self.automatic = True
             self.retry_at = 0
             self.last_error = ""
@@ -1441,13 +1477,14 @@ class MainWindow(QMainWindow):
         self.log_message(self.notice.text())
         self.tick()
 
-    def launch_worker(self, send, payload=None, settings_override=None, minute_queue=None):
+    def launch_worker(self, send, payload=None, settings_override=None, minute_queue=None, offline_request=None):
         self.stopping = False
         self.worker = FrameWorker(replace(settings_override or self.settings), self.refresh_state, send, self, payload=payload)
         self.worker.todo_store = self.todo_store
         self.worker.codex_monitor = self.codex_monitor
         self.worker.load_samples = self.load_samples
-        if send:
+        self.worker.offline_request = offline_request
+        if send and offline_request is None:
             if minute_queue:
                 self.worker.minute_queue = minute_queue
                 self.worker.minute_slot = minute_queue.slot
@@ -1457,10 +1494,37 @@ class MainWindow(QMainWindow):
         self.worker.phase.connect(self.activity.setText)
         self.worker.prepared.connect(self.show_preview)
         self.worker.result.connect(self.handle_result)
+        self.worker.offline_result.connect(self.handle_offline_result)
         self.worker.finished.connect(self.worker_finished)
         self.last_result = "working"
         self.worker.start()
         self.refresh_controls()
+
+    def handle_offline_result(self, result):
+        op = self.worker.offline_request["operation"]
+        if op == "start" and result["status"] in ("ok", "unconfirmed"):
+            self.automatic = self.resume_automatic = False
+            self.minute_queue = None
+        self.last_result = "idle" if result["status"] == "ok" else "waiting"
+        message = result["message"]
+        if result["status"] == "ok" and op == "status":
+            if result["day_start"]:
+                zone = timezone(timedelta(hours=8))
+                date_text = datetime.fromtimestamp(result["day_start"], zone).strftime("%m 月 %d 日")
+                message += f" 已存课表 {date_text}。"
+                if result["page_from"]:
+                    since = datetime.fromtimestamp(result["page_from"], zone).strftime("%H:%M")
+                    message += f" 屏幕显示 {since} 起的页面。"
+                if result["retry_after_s"]:
+                    message += f" 距可刷新还有 {result['retry_after_s']} 秒。"
+            else:
+                message += " 还没有课表。"
+        result["message"] = message
+        self.offline_status.setText(message)
+        self.log_message(message)
+        reply, self.offline_reply = self.offline_reply, None
+        if reply is not None:
+            reply(result)
 
     def show_preview(self, payload, status):
         self.preview_payload = payload
@@ -1520,7 +1584,8 @@ class MainWindow(QMainWindow):
             self.last_issue = None
         if self.push_reply is not None:
             reply, self.push_reply = self.push_reply, None
-            reply(worker_reply(kind, message, elapsed, self.worker.payload, self.worker.issue_code))
+            reply(worker_reply(kind, message, elapsed, self.worker.payload, self.worker.issue_code,
+                               self.refresh_state.remaining()))
         if message != self.last_error:
             self.log_message(message)
         if kind in ("waiting", "error", "unconfirmed"):
@@ -1796,7 +1861,7 @@ def main():
     server.listen(name)
     window = MainWindow(start_enabled=not background, initial_preview=not background)
     window.load_samples = LoadSamples(window)
-    monitor = CodexMonitor(backend.APP_DIR.parent, window)
+    monitor = CodexMonitor(window)
     window.codex_monitor = monitor
     monitor.changed.connect(window.show_codex)
     monitor.start()

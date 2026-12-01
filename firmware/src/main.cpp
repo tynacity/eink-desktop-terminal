@@ -7,6 +7,7 @@
 
 #include "vendor/Display_EPD_W21.h"
 #include "vendor/Display_EPD_W21_spi.h"
+#include "offline_day.h"
 
 static_assert(A14 == 13 && A15 == 12 && A16 == 14 && A17 == 27,
               "Select WEMOS LOLIN32 for the ESP32-L pin mapping.");
@@ -37,8 +38,20 @@ static void sleepPartial() {
 }
 
 static void announceReady() {
+    Serial.println("OFFLINE EINK1 DAY1");
     Serial.printf("READY EINK1 %d %d %u\n", EPD_WIDTH, EPD_HEIGHT,
                   static_cast<unsigned>(kFrameBytes));
+}
+
+static void drawOfflineFull() {
+    sleepPartial();
+    minuteValid = false;
+    fastCount = 5;
+    SPI.beginTransaction(SPISettings(10000000, MSBFIRST, SPI_MODE0));
+    EPD_Init();
+    EPD_WhiteScreen_ALL(frame);
+    EPD_DeepSleep();
+    SPI.endTransaction();
 }
 
 static bool parseNumber(const char *&cursor, uint32_t &value, int base, char separator) {
@@ -175,6 +188,7 @@ static void receiveFrame(uint32_t id, uint32_t expectedCrc, Refresh refresh) {
         EPD_DeepSleep();
     }
     SPI.endTransaction();
+    offlineOnlineFrame(expectedCrc);
     Serial.printf("[TIMING] %lu mode=%s rx_ms=%lu display_ms=%lu\n",
                   static_cast<unsigned long>(id), mode,
                   static_cast<unsigned long>(receivedAt - started),
@@ -193,6 +207,7 @@ static void handleCommand() {
         return;
     }
     if (strcmp(command, "SLEEP") == 0) {
+        offlineStop();
         sleepPartial();
         minuteValid = false;
         Serial.println("SLEEPING");
@@ -202,12 +217,15 @@ static void handleCommand() {
         Serial.println("MINUTE EINK1 WAKE 5");
         return;
     }
+    if (offlineCommand(command)) return;
     uint32_t id, length, crc, baseCrc = 0;
     Refresh refresh;
     if (!parseFrame(command, refresh, id, length, crc, baseCrc)) {
         Serial.println("ERR HEADER");
     } else if (length != kFrameBytes) {
         Serial.printf("ERR LENGTH %lu\n", static_cast<unsigned long>(id));
+    } else if (offlineBlocksFrame()) {
+        Serial.printf("ERR INTERVAL %lu\n", static_cast<unsigned long>(id));
     } else if (refresh == Refresh::Partial && !partialActive) {
         Serial.printf("ERR BASE %lu\n", static_cast<unsigned long>(id));
     } else if (refresh == Refresh::MinutePartial && (!minuteValid || baseCrc != minuteCrc)) {
@@ -222,6 +240,7 @@ static void handleCommand() {
 void setup() {
     Serial.setRxBufferSize(4096);
     Serial.begin(460800);
+    Serial.setTimeout(2500);
     pinMode(A14, INPUT);
     digitalWrite(A15, HIGH);
     digitalWrite(A16, HIGH);
@@ -230,6 +249,7 @@ void setup() {
     pinMode(A16, OUTPUT);
     pinMode(A17, OUTPUT);
     SPI.begin(18, -1, 23, 27);
+    offlineSetup(frame, kFrameBytes, drawOfflineFull);
     delay(100);
     // Leave the retained picture untouched until a complete, valid frame arrives.
     announceReady();
@@ -259,5 +279,6 @@ void loop() {
             commandOverflow = true;
         }
     }
+    offlineTick();
     delay(1);
 }

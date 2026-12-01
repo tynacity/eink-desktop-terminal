@@ -22,6 +22,7 @@ from PySide6.QtCore import QThread, Signal
 
 import main as backend
 from control_commands import OPTIONS
+from offline_transfer import device_action
 from shared_todos import TodoStore
 from terminal_errors import CATALOG, code_for, notice, tagged
 
@@ -146,6 +147,7 @@ class RefreshState:
     def __init__(self, path=RUNTIME_FILE):
         self.lock = threading.RLock()
         self.path = path
+        self.offline_mode = path.with_name("offline-mode")
         self.deadline = 0.0
         self.last_confirmed = ""
         self.last_crc32 = None
@@ -339,6 +341,7 @@ class FrameWorker(QThread):
     phase = Signal(str)
     prepared = Signal(bytes, object)
     result = Signal(str, str, float)
+    offline_result = Signal(object)
 
     def __init__(self, settings, refresh_state, send=False, parent=None, payload=None):
         super().__init__(parent)
@@ -357,6 +360,7 @@ class FrameWorker(QThread):
         self.minute_queue = None
         self.minute_slot = None
         self.lost_base = False
+        self.offline_request = None
 
     def begin_payload(self):
         with self.refresh_state.lock:
@@ -386,6 +390,16 @@ class FrameWorker(QThread):
 
     def run(self):
         settings = self.settings
+        if self.offline_request is not None:
+            try:
+                with redirect_stdout(LogStream(self.log.emit)):
+                    self.port = backend.resolve_port(settings.port)
+                    result = device_action(self.offline_request, self.port, settings, self.refresh_state,
+                                           self.isInterruptionRequested)
+            except Exception as error:
+                result = {"status": "not_sent", "code": code_for(error, "USB-003"), "message": str(error)}
+            self.offline_result.emit(result)
+            return
         queue = self.minute_queue
         mode = "full" if settings.refresh == "minute" else settings.refresh
         cycle = None
@@ -499,6 +513,14 @@ class FrameWorker(QThread):
                         self.issue_code = "STORE-007"
                         message += " · " + notice(self.issue_code, error)
                 self.result.emit("confirmed", message, elapsed)
+        except backend.DeviceCooldown as error:
+            self.lost_base = True
+            self.retry_delay = error.seconds
+            try:
+                self.refresh_state.hold(max(self.refresh_state.remaining(), error.seconds))
+            except OSError as storage_error:
+                self.log.emit(notice(code_for(storage_error, "STORE-005"), storage_error))
+            self.fail("waiting", "CTL-002", error)
         except backend.FrameUnconfirmedError as error:
             self.lost_base = True
             try:

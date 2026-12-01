@@ -2,18 +2,70 @@ import json
 from datetime import date, datetime
 from pathlib import Path
 import subprocess
+import struct
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
+import zlib
+from unittest.mock import MagicMock, patch
 
 from PIL import Image
 
-from main import FRAME_BYTES
-from offline_day import export_day, simulate
+from main import DeviceCooldown, FRAME_BYTES, send_frame
+from offline_day import device_package, export_day, simulate
+from offline_transfer import device_action
 
 
 class OfflineDayTests(unittest.TestCase):
+    def test_device_package_rejects_bad_pages_and_fits_real_flash_slots(self):
+        with TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "day.einkday"
+            minutes = [0, 840]
+            def write(length):
+                with ZipFile(archive, "w") as z:
+                    z.writestr("manifest.json", json.dumps({"version": 1, "date": "2026-12-01",
+                               "synced_at": "2026-12-01T10:00:00+08:00", "minutes": minutes}))
+                    for m, n in zip(minutes, (FRAME_BYTES, length)):
+                        z.writestr(f"{m:04d}.bin", bytes([m % 256]) * n)
+            write(FRAME_BYTES)
+            info = device_package(archive, 180, 18)[0]
+            self.assertEqual(struct.unpack_from("<4sIII", info), (b"EDY1", 1796054400, 180, 2))
+            self.assertEqual(struct.unpack_from("<II", info, 24),
+                             (840, zlib.crc32(bytes([72]) * FRAME_BYTES)))
+            self.assertEqual(info[32 + FRAME_BYTES:], bytes([72]) * FRAME_BYTES)
+            with self.assertRaisesRegex(ValueError, "最多"):
+                device_package(archive, 180, 1)
+            write(FRAME_BYTES - 1)
+            with self.assertRaisesRegex(ValueError, "尺寸"):
+                device_package(archive, 180, 18)
+
+    def test_disconnect_before_and_after_last_chunk_have_distinct_receipts(self):
+        for chunk, status in ((9000, "not_sent"), (8192, "unconfirmed")):
+            with self.subTest(chunk=chunk), patch("main.require_transfers_enabled"), patch("main.handshake", return_value=True), \
+                 patch("main.serial_device") as serial, patch("offline_transfer.device_package") as package, \
+                 patch("offline_transfer.secrets.randbits", return_value=4):
+                package.return_value = bytes(chunk), {"date": "2026-12-01", "minutes": [0], "synced_at": "x"}
+                peer = serial.return_value.__enter__.return_value
+                peer.readline.side_effect = [b"DAYSTATE 0 0 0 - 0 0 - 0 18\n",
+                                             b"DAYWRITE 4 0 8192\n", OSError("disconnected")]
+                peer.write.side_effect = lambda data: len(data)
+                result = device_action({"operation": "install", "package": "day.einkday"}, "COM9",
+                                       MagicMock(interval=180), MagicMock(), lambda: False)
+                self.assertEqual(result["status"], status)
+                if status == "unconfirmed":
+                    self.assertEqual(result["code"], "DAY-005")
+
+    def test_online_handover_reads_actual_device_cooldown_before_sending(self):
+        with patch("main.require_transfers_enabled"), patch("main.handshake", return_value=True), \
+             patch("main.serial_device") as serial:
+            peer = serial.return_value
+            peer.readline.return_value = b"DAYSTATE 0 1796105000 1796054400 12345678 1796104800 1796104960 9A010203 140 18\n"
+            with self.assertRaises(DeviceCooldown) as caught:
+                send_frame("COM9", bytes(FRAME_BYTES))
+            self.assertEqual(caught.exception.seconds, 140)
+            peer.write.assert_called_once_with(b"DAYLIVE\n")
+
     def test_course_break_and_synced_todo_survive_without_the_agenda(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

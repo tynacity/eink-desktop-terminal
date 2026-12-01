@@ -4,7 +4,7 @@
 
 ![示例课表在 648×480 墨水屏上的画面](examples/timetable-preview.png)
 
-在 Codex Desktop 中打开本仓库所在目录时，控制台可以读取该项目的本地任务状态。墨水屏刷新冷却结束后显示最新状态。三个图标均为本项目原创的 56×56 黑白像素图。
+控制台默认汇总当前 Windows 用户在各项目的 Codex 桌面主对话。墨水屏刷新冷却结束后显示最新状态。三个图标均为本项目原创的 56×56 黑白像素图。
 
 | 无动态 | 工作中 | 需要确认 |
 | --- | --- | --- |
@@ -45,22 +45,29 @@ V2 首页可以按自然分钟更新。安装支持分钟局刷的接收固件�
 
 个人终端的 `agendactl todo list` 返回固定 ID，可用 `agendactl todo done ID` 勾选。控制台的 `einkctl todo done 1` 沿用从 1 开始的列表序号。两套 CLI 都支持 `list/add/edit/done/undo/remove`。
 
-## 在电脑上模拟离线课表
+## 离线课表
 
 `offline export` 把指定日期的课前、上课和课后画面存入一个文件。页面保留课程、教室、最近同步的待办和同步时间。连排课程在课间继续显示「正在上课」。导出后可以关闭个人终端，把文件带到另一台电脑模拟换页。
 
 ```powershell
 & $python desktop/einkctl.py offline export 2026-11-30 --output monday.einkday
 & $python desktop/einkctl.py offline simulate monday.einkday --at 2026-11-30T15:55 --output monday.png
+& $python desktop/einkctl.py offline install monday.einkday
+& $python desktop/einkctl.py offline start
+& $python desktop/einkctl.py offline status
 ```
 
-时间按北京时间解释。用 `--start` 指定设备开始独立供电并显示当时课表的时刻，默认从当天零点算起。`--interval` 设置全刷间隔，默认 180 秒。JSON 中的 `displayed_at`、`crc32` 和 `retry_after_s` 给出模拟屏的上次换页、画面校验值和剩余等待时间。间隔内有多次变化时，到点直接显示最新一页。当前交付为电脑模拟，设备独立运行仍需固件和独立供电验收。
+日期和换页时间使用北京时间。将示例日期换成需要显示的那天。模拟时可用 `--start` 指定起点，用 `--interval` 指定全刷间隔，默认 180 秒。
+
+在控制台「画面与更新 → 离线课表」可写入文件、开始显示、读取设备状态。设备最多保存一天 18 页。写入和校验全部完成后才替换原课表。开始时电脑会校时，随后可以关闭控制台。设备持续供电时，在课程开始或结束后的可刷新分钟显示最新一页。页面上的时间是最近同步时间。待办沿用写入时的内容。
+
+`offline status` 会读回设备实际显示的页面起点 `page_from`、完成时间 `displayed_at`、校验值 `displayed_crc32` 和剩余等待秒数 `retry_after_s`。时间字段是 Unix 秒，0 表示尚无记录。用 `follow` 恢复联机首页，电脑会遵守设备剩余的刷新间隔。「安全拔出」会暂停换页。完全断电会保留课表和纸面，重新供电后用 `offline start` 校时。当天结束后保留最后一页。
 
 ## Codex 状态
 
-测试范围为本项目的 Codex Desktop 主对话。多个对话同时活动时，优先呈现「需要确认」，其后是「工作中」。控制台随事件更新，V2 首页在整分钟显示最新头像。`einkctl status` 中的 `codex.scope`、`project`、`working_threads`、`waiting_threads` 和 `pending_questions` 分别给出范围、目录、工作对话数、待答对话数和未答问题数。`last_displayed_codex` 是实屏最近确认的头像。
+控制台默认汇总当前 Windows 用户的 Codex 桌面主对话。命令行、IDE、子任务和归档对话不参与汇总。多个对话同时活动时，优先呈现「需要确认」，其后是「工作中」。控制台随事件更新，V2 首页在整分钟显示最新头像。`einkctl status` 中的 `codex.scope`、`project`、`working_threads`、`waiting_threads` 和 `pending_questions` 分别给出范围（`machine`）、当前显示对话的目录、工作对话数、待答对话数和未答问题数。`last_displayed_codex` 是实屏最近确认的头像。
 
-如需观察本项目的权限请求，可将下列处理器并入项目的 `.codex/hooks.json`，把示例路径换成本仓库中脚本的绝对路径，再到 Codex 的 Hooks 设置中审查并信任。脚本仅在本机保存最近一次检查的会话、轮次和时间。CLI 的 `codex.permission_observed_at` 显示当前所选对话本轮的观察时间。自动审核也会触发权限检查，问号只依据已送达且尚未回答的提问显示。[Codex Hooks](https://learn.chatgpt.com/docs/hooks)
+如需观察各项目的权限检查，可将下列处理器并入当前用户的 Codex 配置（默认 `~/.codex/hooks.json`），把示例路径换成本仓库中脚本的绝对路径，再到 Codex 的 Hooks 设置中审查并信任。脚本仅在本机保存最近一次检查的会话、轮次和时间。CLI 的 `codex.permission_observed_at` 显示当前所选对话本轮的观察时间。自动审核也会触发权限检查，问号只依据已送达且尚未回答的提问显示。[Codex Hooks](https://learn.chatgpt.com/docs/hooks)
 
 ```json
 {
