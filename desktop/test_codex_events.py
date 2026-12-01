@@ -30,9 +30,9 @@ class RolloutTests(unittest.TestCase):
         self.append("response_item", type="function_call", name="request_user_input_async",
                     call_id=call, arguments=json.dumps({"questions": [{}, {}]}))
 
-    def answer(self, call, index):
+    def answer(self, call, index, text="收到"):
         qid = json.dumps(["request_user_input_async", call, index])
-        body = json.dumps([{"questionItemId": qid}])
+        body = json.dumps([{"questionItemId": qid, "answer": text}])
         self.append("response_item", type="message", role="user", content=[
             {"type": "input_text", "text": f"<send_user_message_question_reply>{body}</send_user_message_question_reply>"}])
 
@@ -82,34 +82,36 @@ class RolloutTests(unittest.TestCase):
         self.answer("q", 1)
         self.assertEqual(self.reader.turn.state, "working")
 
-    def test_normal_chat_reply_retires_a_single_reminder_in_the_same_turn(self):
+    def test_chat_image_leaves_single_question_pending_until_turn_ends(self):
         self.append("event_msg", type="task_started", turn_id="A")
         self.append("response_item", type="function_call", name="request_user_input_async",
                     call_id="photo", arguments='{"questions":[{}]}')
         self.append("response_item", type="function_call_output", call_id="photo", output='{"accepted":true}')
         reply = {"type": "UserMessage", "client_id": "upload", "content": [{"type": "local_image", "path": "board.png"}]}
-        self.append("event_msg", type="item_completed", turn_id="older", item=reply)
-        self.append("event_msg", type="item_completed", turn_id="A", item={**reply, "client_id": None})
-        self.assertEqual(self.reader.turn.state, "confirm")
         self.append("event_msg", type="item_completed", turn_id="A", item=reply)
-        self.assertEqual(self.reader.turn.state, "working")
+        self.assertEqual(self.reader.turn.state, "confirm")
         self.reader = Rollout(self.path)
         self.reader.poll(0)
-        self.assertEqual(self.reader.turn.state, "working")
+        self.assertEqual(self.reader.turn.state, "confirm")
+        self.append("event_msg", type="task_complete", turn_id="A")
+        self.assertEqual(self.reader.turn.state, "idle")
 
-    def test_plain_messages_and_card_receipts_do_not_clear_other_questions(self):
+    def test_card_reply_then_chat_message_leaves_other_question_pending(self):
         self.append("event_msg", type="task_started", turn_id="A")
         self.ask("q")
         self.append("response_item", type="function_call_output", call_id="q", output='{"accepted":true}')
-        reply = {"type": "UserMessage", "client_id": "reply", "content": [{"type": "text", "text": "另有补充"}]}
-        self.append("event_msg", type="item_completed", turn_id="A", item=reply)
         self.assertEqual(len(self.reader.turn.pending), 2)
-        self.answer("q", 0)
-        tag = '<send_user_message_question_reply>[{}]</send_user_message_question_reply>'
-        self.append("event_msg", type="item_completed", turn_id="A",
-                    item={**reply, "content": [{"type": "text", "text": tag}]})
+        self.answer("q", 0, "我在聊天里单独发")
+        self.append("response_item", type="message", role="user",
+                    content=[{"type": "input_text", "text": "这题先跳过"}])
+        self.append("event_msg", type="item_completed", turn_id="A", item={
+            "type": "UserMessage", "client_id": "reply",
+            "content": [{"type": "text", "text": "这题先跳过"}, {"type": "local_image", "path": "detail.png"}],
+        })
         self.assertEqual(self.reader.turn.state, "confirm")
-        self.append("event_msg", type="item_completed", turn_id="A", item=reply)
+        self.answer("q", 0)
+        self.assertEqual(self.reader.turn.state, "confirm")
+        self.answer("q", 1, "这题先跳过")
         self.assertEqual(self.reader.turn.state, "working")
 
     def test_restart_ignores_late_completion_from_an_older_turn(self):
