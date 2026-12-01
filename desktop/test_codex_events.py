@@ -82,6 +82,36 @@ class RolloutTests(unittest.TestCase):
         self.answer("q", 1)
         self.assertEqual(self.reader.turn.state, "working")
 
+    def test_normal_chat_reply_retires_a_single_reminder_in_the_same_turn(self):
+        self.append("event_msg", type="task_started", turn_id="A")
+        self.append("response_item", type="function_call", name="request_user_input_async",
+                    call_id="photo", arguments='{"questions":[{}]}')
+        self.append("response_item", type="function_call_output", call_id="photo", output='{"accepted":true}')
+        reply = {"type": "UserMessage", "client_id": "upload", "content": [{"type": "local_image", "path": "board.png"}]}
+        self.append("event_msg", type="item_completed", turn_id="older", item=reply)
+        self.append("event_msg", type="item_completed", turn_id="A", item={**reply, "client_id": None})
+        self.assertEqual(self.reader.turn.state, "confirm")
+        self.append("event_msg", type="item_completed", turn_id="A", item=reply)
+        self.assertEqual(self.reader.turn.state, "working")
+        self.reader = Rollout(self.path)
+        self.reader.poll(0)
+        self.assertEqual(self.reader.turn.state, "working")
+
+    def test_plain_messages_and_card_receipts_do_not_clear_other_questions(self):
+        self.append("event_msg", type="task_started", turn_id="A")
+        self.ask("q")
+        self.append("response_item", type="function_call_output", call_id="q", output='{"accepted":true}')
+        reply = {"type": "UserMessage", "client_id": "reply", "content": [{"type": "text", "text": "另有补充"}]}
+        self.append("event_msg", type="item_completed", turn_id="A", item=reply)
+        self.assertEqual(len(self.reader.turn.pending), 2)
+        self.answer("q", 0)
+        tag = '<send_user_message_question_reply>[{}]</send_user_message_question_reply>'
+        self.append("event_msg", type="item_completed", turn_id="A",
+                    item={**reply, "content": [{"type": "text", "text": tag}]})
+        self.assertEqual(self.reader.turn.state, "confirm")
+        self.append("event_msg", type="item_completed", turn_id="A", item=reply)
+        self.assertEqual(self.reader.turn.state, "working")
+
     def test_restart_ignores_late_completion_from_an_older_turn(self):
         self.append("event_msg", type="task_started", turn_id="past")
         self.append("event_msg", type="task_started", turn_id="active")

@@ -67,9 +67,9 @@ V2 首页可以按自然分钟更新。安装支持分钟局刷的接收固件�
 
 ## Codex 状态
 
-控制台默认汇总当前 Windows 用户的 Codex 桌面主对话。命令行、IDE、子任务和归档对话不参与汇总。多个对话同时活动时，优先呈现「需要确认」，其后是「工作中」。控制台随事件更新，V2 首页在整分钟显示最新头像。`einkctl status` 中的 `codex.scope`、`project`、`working_threads`、`waiting_threads` 和 `pending_questions` 分别给出范围（`machine`）、当前显示对话的目录、工作对话数、待答对话数和未答问题数。`last_displayed_codex` 是实屏最近确认的头像。
+控制台默认汇总当前 Windows 用户的 Codex 桌面主对话。命令行、IDE、子任务和归档对话不参与汇总。多个对话同时活动时，优先呈现「需要确认」，其后是「工作中」。控制台随事件更新，V2 首页在整分钟显示最新头像。同一轮只剩一项提醒时，直接在聊天中发文字或图片也会收起这项提醒。单独点「跳过」只会关闭 Codex 窗口中的卡片，控制台要等后续回复或本轮结束才能收起提醒。`einkctl status` 中的 `codex.scope`、`project`、`working_threads`、`waiting_threads` 和 `pending_questions` 分别给出范围（`machine`）、当前显示对话的目录、工作对话数、仍有待答提醒的对话数和问题数。`last_displayed_codex` 是实屏最近确认的头像。
 
-如需观察各项目的权限检查，可将下列处理器并入当前用户的 Codex 配置（默认 `~/.codex/hooks.json`），把示例路径换成本仓库中脚本的绝对路径，再到 Codex 的 Hooks 设置中审查并信任。脚本仅在本机保存最近一次检查的会话、轮次和时间。CLI 的 `codex.permission_observed_at` 显示当前所选对话本轮的观察时间。自动审核也会触发权限检查，问号只依据已送达且尚未回答的提问显示。[Codex Hooks](https://learn.chatgpt.com/docs/hooks)
+如需观察各项目的权限检查，可将下列处理器并入当前用户的 Codex 配置（默认 `~/.codex/hooks.json`），把示例路径换成本仓库中脚本的绝对路径，再到 Codex 的 Hooks 设置中审查并信任。脚本仅在本机保存最近一次检查的会话、轮次和时间。CLI 的 `codex.permission_observed_at` 显示当前所选对话本轮的观察时间。自动审核也会触发权限检查，问号按上面的待答提醒规则显示。[Codex Hooks](https://learn.chatgpt.com/docs/hooks)
 
 ```json
 {

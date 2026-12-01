@@ -16,6 +16,7 @@ from codex_hook import desktop_origin, local_path
 
 
 PRIORITY = {"idle": 0, "working": 1, "confirm": 2}
+QUESTION_REPLY_TAG = "send_user_message_question_reply"
 TURN_START = re.compile(rb'(?:^|\n)(\{"timestamp":"[^"\n]+",(?:"ordinal":\d+,)?"type":"event_msg","payload":\{"type":"task_started")')
 
 
@@ -33,6 +34,19 @@ class Snapshot:
     project: str = ""
 
 
+def is_direct_chat_reply(item):
+    if item.get("type") != "UserMessage" or not item.get("client_id"):
+        return False
+    has_input = False
+    for part in item.get("content", []):
+        text = part.get("text", "")
+        if f"<{QUESTION_REPLY_TAG}>" in text:
+            return False
+        if part.get("type") in ("image", "local_image") or (part.get("type") == "text" and text.strip()):
+            has_input = True
+    return has_input
+
+
 class Turn:
     def __init__(self):
         self.turn = None
@@ -47,7 +61,10 @@ class Turn:
     def consume(self, row, since=0):
         prefix = row[:220]
         if b'"event_msg"' in prefix:
-            if not any(key in prefix for key in (b'"task_started"', b'"task_complete"', b'"turn_aborted"')):
+            if b'"item_completed"' in prefix:
+                if len(self.pending) != 1 or self.proposed or b'"UserMessage"' not in row[:512]:
+                    return
+            elif not any(key in prefix for key in (b'"task_started"', b'"task_complete"', b'"turn_aborted"')):
                 return
         elif not self.turn or b'"response_item"' not in prefix:
             return
@@ -73,6 +90,9 @@ class Turn:
                 self.pending.clear()
             elif kind in ("task_complete", "turn_aborted") and self.turn is None and not self.updated:
                 self.updated = event["timestamp"]
+            elif kind == "item_completed" and p.get("turn_id") == self.turn and is_direct_chat_reply(p.get("item", {})):
+                # A skipped card has no transcript event. A direct reply retires a lone reminder.
+                self.pending.clear()
         elif kind == "function_call" and p.get("name") == "request_user_input_async":
             questions = json.loads(p["arguments"]).get("questions", [])
             if isinstance(questions, list) and questions:
@@ -88,7 +108,7 @@ class Turn:
                 self.pending.update((call, index) for index in unanswered)
         elif kind == "message" and p.get("role") == "user":
             for part in p.get("content", []):
-                tag = "send_user_message_question_reply"
+                tag = QUESTION_REPLY_TAG
                 text = part.get("text", "").strip()
                 if not (text.startswith(f"<{tag}>") and text.endswith(f"</{tag}>")):
                     continue
