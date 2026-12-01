@@ -63,6 +63,8 @@ V2 首页可以按自然分钟更新。安装支持分钟局刷的接收固件�
 
 `offline status` 会读回设备实际显示的页面起点 `page_from`、完成时间 `displayed_at`、校验值 `displayed_crc32` 和剩余等待秒数 `retry_after_s`。时间字段是 Unix 秒，0 表示尚无记录。用 `follow` 恢复联机首页，电脑会遵守设备剩余的刷新间隔。「安全拔出」会暂停换页。完全断电会保留课表和纸面，重新供电后用 `offline start` 校时。当天结束后保留最后一页。
 
+用带功率显示的充电宝，可在 5 分钟内观察一次离线全刷和刷新后的待机功率。[离线功耗观察单](hardware/离线功耗观察单.md)
+
 ## Codex 状态
 
 控制台默认汇总当前 Windows 用户的 Codex 桌面主对话。命令行、IDE、子任务和归档对话不参与汇总。多个对话同时活动时，优先呈现「需要确认」，其后是「工作中」。控制台随事件更新，V2 首页在整分钟显示最新头像。`einkctl status` 中的 `codex.scope`、`project`、`working_threads`、`waiting_threads` 和 `pending_questions` 分别给出范围（`machine`）、当前显示对话的目录、工作对话数、待答对话数和未答问题数。`last_displayed_codex` 是实屏最近确认的头像。

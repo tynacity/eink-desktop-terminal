@@ -142,6 +142,24 @@ void offlineSetup(uint8_t *buffer, size_t bytes, void (*draw)()) {
         }
     }
     if (current >= 0) protectedUntil = ms() + int64_t(day.head.interval)*1000;
+
+#ifdef EINK_OFFLINE_POWER_TEST
+    // Boot on the power bank seven minutes before the final transition in the stored day.
+    // Normal DAYPLAY and the existing cold-boot cooldown perform both full refreshes.
+    if (current < 0 || day.head.interval != 180 || day.head.count < 2) {
+        Serial.println("[POWERTEST] A stored day with two pages and a 180 s interval is required.");
+        return;
+    }
+    const Entry &last = day.entries[day.head.count - 1];
+    const Entry &prior = day.entries[day.head.count - 2];
+    if (last.minute - prior.minute < 7 || last.crc == prior.crc) {
+        Serial.println("[POWERTEST] The final two pages must differ and start at least seven minutes apart.");
+        return;
+    }
+    char play[40];
+    snprintf(play, sizeof(play), "DAYPLAY %" PRIu32 " 0", day.head.midnight + (last.minute - 7) * 60);
+    offlineCommand(play);
+#endif
 }
 
 bool offlineCommand(const char *line) {
