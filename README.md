@@ -43,13 +43,28 @@ V2 首页可以按自然分钟更新。安装支持分钟局刷的接收固件�
 
 时钟、待办和 Codex 状态在整分钟合并更新。首次全刷建立底图，最多局刷五次，第六分钟全刷。换日期、课程状态、版式或大幅修改页面会提前请求全刷，等待全刷间隔结束后显示最新安排。底部三条性能条只随全刷更新，显示本周期 CPU、GPU 的平均值、括号内的峰值以及当时的内存用量。`status` 的 `minute_refresh` 可查看次数与下一整分钟。
 
-联机首页右下角用耳机和鼠标图标显示电量。每个圆环分十格，1%～10% 填一格，11%～20% 填两格，依次类推。0% 显示空环。设备未连接或最近一次没读到电量时，图标上会出现斜杠。圆环随下一次首页刷新更新。
+联机首页右下角用耳机和鼠标图标显示电量。每个圆环分十格，1%～10% 填一格，11%～20% 填两格，依次类推。0% 显示空环。设备未连接或最近一次没读到电量时，只显示带斜杠的图标。圆环随下一次首页刷新更新。
 
 迈从 A7 Ultra 通过 2.4G 接收器约每分钟读取一次。iKF‑V11 Max 通过 2.4G 传输音频，电脑通过蓝牙约每五分钟读取一次耳机电量。运行 `einkctl status` 可在 `batteries` 中查看设备返回的百分比和读取时间。鼠标最近十分钟内的旧读数标为 `last_known`。离线课表隐藏这两个圆环。
 
 个人终端的 `agendactl todo list` 返回固定 ID，可用 `agendactl todo done ID` 勾选。控制台的 `einkctl todo done 1` 沿用从 1 开始的列表序号。两套 CLI 都支持 `list/add/edit/done/undo/remove`。
 
 ## 离线课表
+
+在控制台的「画面与更新 → 离线课表」选择「同步学期课表和待办」，再点「开始离线显示」。主板会保存已确认日期内的课程、教室和待办，自行走分、跨天换课。连排课的课间继续显示上课中。「预览离线首页」和实屏使用同一个黑白绘图程序。
+
+```powershell
+& $python desktop/einkctl.py offline sync
+& $python desktop/einkctl.py offline start
+& $python desktop/einkctl.py offline status
+& $python desktop/einkctl.py follow
+```
+
+同步后，联机首页下次发送时会检查个人终端的课表和待办变更。内容相同会复用已存版本。「写入课表文件」安装指定文件，并结束对个人终端的自动同步。主板需要持续供电，重新上电后用 `offline start` 校时。离线首页最多连续局刷五次，大幅变化和第六次更新遵守全刷间隔。
+
+可用 `offline export-term --output term.einkterm` 导出学期文件，再用 `offline simulate term.einkterm --at 2026-12-07T14:00 --output preview.png` 预览指定时刻。源码版在 Windows 上先运行 `desktop/build-term-preview.ps1`，需要 MinGW-w64 g++。控制台安装包包含预览组件。
+
+### 单日课表文件
 
 `offline export` 把指定日期的课前、上课和课后画面存入一个文件。页面保留课程、教室、最近同步的待办和同步时间。连排课程在课间继续显示「正在上课」。导出后可以关闭个人终端，把文件带到另一台电脑模拟换页。
 

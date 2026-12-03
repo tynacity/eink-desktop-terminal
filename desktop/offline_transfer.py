@@ -3,10 +3,33 @@
 import secrets
 import time
 import zlib
+import json
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import main as backend
 from offline_day import device_package
+from offline_term import make_term, summary, MAX_BYTES, source_revision
 from terminal_errors import code_for, tagged
+
+
+def pending_sync(refresh_state, interval):
+    try:
+        saved = json.loads(refresh_state.path.with_name("term-follow.json").read_text(encoding="utf8"))
+        if saved["revision"] != source_revision(interval):
+            return {"operation": "sync", "previous": saved["crc"]}
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+
+
+def remember_sync(path, checksum, revision):
+    with NamedTemporaryFile(mode="w", encoding="utf8", dir=path.parent, delete=False) as temp:
+        temporary = Path(temp.name)
+        json.dump({"crc":checksum,"revision":revision},temp)
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def device_action(request, port, settings, refresh_state, interrupted):
@@ -19,17 +42,43 @@ def device_action(request, port, settings, refresh_state, interrupted):
             if not backend.handshake(device):
                 raise tagged(RuntimeError("请升级设备固件后再使用离线课表。"), "DAY-002")
             state = backend.query_day_state(device)
-            if operation == "install":
+            if operation in ("install", "sync"):
+                revision = None
                 try:
-                    wire, info = device_package(request["package"], settings.interval, state["capacity_pages"])
+                    package = Path(request["package"]) if operation == "install" else None
+                    term = package is None or package.suffix.lower() == ".einkterm"
+                    if term:
+                        if getattr(device,"term_capable",False) is not True:
+                            raise tagged(ValueError("请升级固件后同步整学期课表。"), "DAY-002")
+                        if package and package.stat().st_size > MAX_BYTES:
+                            raise ValueError("学期课表超出设备容量。")
+                        if package is None:
+                            for attempt in range(2):
+                                revision = source_revision(settings.interval)
+                                wire = make_term(interval=settings.interval)
+                                if revision == source_revision(settings.interval):
+                                    break
+                            else:
+                                raise ValueError("同步期间课表或待办持续变化，请再同步一次。")
+                        else:
+                            wire = package.read_bytes()
+                        extra = summary(wire)
+                        label = f"{extra['from']} 至 {extra['through']} 的 {extra['courses']} 次课"
+                    else:
+                        wire, info = device_package(package, settings.interval, state["capacity_pages"])
+                        extra = {"date": info["date"], "pages": len(info["minutes"]), "synced_at": info["synced_at"]}
+                        label = f"{info['date']} 的 {extra['pages']} 页课表"
                 except (ValueError, KeyError, OSError) as error:
                     raise tagged(ValueError(str(error)), code_for(error, "DAY-001")) from error
                 checksum = f"{zlib.crc32(wire):08X}"
-                extra = {"date": info["date"], "pages": len(info["minutes"]), "synced_at": info["synced_at"]}
+                if "previous" in request and state["package_crc32"] not in (request["previous"],checksum):
+                    # A different board or manually installed package belongs to its owner.
+                    return {"status":"skipped", "operation":operation, "message":"设备中的课表来自另一份同步。"}
                 if state["package_crc32"] != checksum:
                     transfer = secrets.randbits(32)
                     backend.require_transfers_enabled()
-                    device.write(f"DAYPUT {transfer} {len(wire)} {checksum}\n".encode("ascii"))
+                    command = "TERMSYNC" if operation=="sync" else ("TERMPUT" if term else "DAYPUT")
+                    device.write(f"{command} {transfer} {len(wire)} {checksum}\n".encode("ascii"))
                     offset = 0
                     while offset < len(wire):
                         fields = backend.day_response(device, "DAYWRITE")
@@ -48,10 +97,18 @@ def device_action(request, port, settings, refresh_state, interrupted):
                     state = backend.query_day_state(device)
                     if state["package_crc32"] != checksum:
                         raise tagged(RuntimeError("设备保存的课表校验值不匹配。"), "DAY-005")
-                message = f"{info['date']} 的 {extra['pages']} 页课表已保存到设备。"
+                message = f"{label}已保存到设备。"
+                try:
+                    if operation=="sync":
+                        remember_sync(refresh_state.path.with_name("term-follow.json"), checksum, revision)
+                    elif isinstance(getattr(refresh_state,"path",None), Path):
+                        refresh_state.path.with_name("term-follow.json").unlink(missing_ok=True)
+                except OSError:
+                    extra["warning"] = "STORE-007"
+                    message += " 电脑未能保存自动同步记录，请在下次修改后再点同步。"
             elif operation == "start":
                 stamp = int(time.time())
-                if not state["package_crc32"] or stamp >= state["day_start"] + 86400:
+                if not state["package_crc32"] or (not state.get("term_end") and stamp >= state["day_start"] + 86400):
                     raise tagged(ValueError("请写入今天或未来一天的课表。"), "DAY-004")
                 backend.require_transfers_enabled()
                 if interrupted():

@@ -68,6 +68,8 @@ class PeripheralBatteryTests(unittest.TestCase):
             self.assertEqual(absent.tobytes(), ring({"percent": None}).tobytes())
             self.assertEqual(absent.tobytes(), ring({"percent": 17, "last_known": True}).tobytes())
             self.assertNotIn(absent.tobytes(), bands)
+            self.assertTrue(all(absent.getpixel((i, 0)) for i in range(31)))
+            self.assertTrue(any(not ring({"percent": 0}).getpixel((i, 0)) for i in range(31)))
             self.assertTrue(all(absent.getpixel((i, 30 - i)) == 0 for i in range(5, 26)))
         self.assertNotEqual(*icons)
 

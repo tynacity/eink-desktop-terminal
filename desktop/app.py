@@ -615,7 +615,9 @@ class MainWindow(QMainWindow):
         inner.addWidget(label("分钟更新用于课表首页。时钟、待办和状态在整分钟更新，性能栏随全刷更新。", "caption", True))
         layout.addWidget(device_card)
         offline_card, inner = card("离线课表")
-        for title, operation in (("写入课表文件", "install"), ("开始离线显示", "start"), ("读取设备状态", "status")):
+        inner.addWidget(button("预览离线首页", self.preview_term))
+        for title, operation in (("同步学期课表和待办", "sync"), ("写入课表文件", "install"),
+                                 ("开始离线显示", "start"), ("读取设备状态", "status")):
             inner.addWidget(button(title, lambda checked=False, op=operation: self.offline_action(op)))
         self.offline_status = label("设备持续供电时会按课表换页。", "caption", True)
         inner.addWidget(self.offline_status)
@@ -645,12 +647,23 @@ class MainWindow(QMainWindow):
     def offline_action(self, operation):
         request = {"command": "offline", "operation": operation}
         if operation == "install":
-            path, _ = QFileDialog.getOpenFileName(self, "选择课表文件", "", "离线课表 (*.einkday)")
+            path, _ = QFileDialog.getOpenFileName(self, "选择课表文件", "", "离线课表 (*.einkterm *.einkday)")
             if not path:
                 return
             request["package"] = path
         self.control_from_cli(request, lambda result: self.offline_status.setText(
             result.get("message") or notice(result.get("code", "CTL-001"))))
+
+    def preview_term(self):
+        from offline_term import make_term, render_term
+        try:
+            frame, _ = render_term(make_term(interval=self.settings.interval),
+                                   datetime.now(timezone(timedelta(hours=8))))
+            self.navigation.setCurrentRow(0)
+            self.show_preview(frame, None)
+            self.preview_tag.setText("离线首页预览")
+        except (OSError, ValueError) as error:
+            self.offline_status.setText(str(error))
 
     def build_logs(self):
         page = QWidget()
@@ -1021,7 +1034,7 @@ class MainWindow(QMainWindow):
             return
         elif cmd == "offline":
             op = request.get("operation")
-            if (op not in ("install", "start", "status")
+            if (op not in ("install", "sync", "start", "status")
                     or (op == "install" and not isinstance(request.get("package"), str))):
                 reply({"status": "invalid_request", "code": "INPUT-001", "message": "请选择离线课表操作。"})
                 return
@@ -1519,6 +1532,9 @@ class MainWindow(QMainWindow):
             if result["day_start"]:
                 zone = timezone(timedelta(hours=8))
                 date_text = datetime.fromtimestamp(result["day_start"], zone).strftime("%m 月 %d 日")
+                if result.get("term_end"):
+                    last = datetime.fromtimestamp(result["term_end"]-1, zone).strftime("%m 月 %d 日")
+                    date_text += f" 至 {last}，共 {result['course_count']} 次课"
                 message += f" 已存课表 {date_text}。"
                 if result["page_from"]:
                     since = datetime.fromtimestamp(result["page_from"], zone).strftime("%H:%M")

@@ -125,7 +125,8 @@ def focus(page, data, now, item, *, offline=False):
         title = {"unavailable": "课表暂时打不开", "not_configured": "还没有课表",
                  "unrecorded": "还没有今天的课表", "ended": "本学期已结课"}.get(state)
         if title is None:
-            intro = "周末" if now.weekday() >= 5 else "今天的课程"
+            intro = ""
+            draw.rectangle((LEFT, 103, LEFT + 4, 124), fill=1)
             title = "今天的课已上完" if data.get("today_count") else "今天没课"
             week = [s for s in data.get("lessons", []) if not s.get("cancelled")]
             if week:
@@ -233,7 +234,8 @@ def draw_metrics(page, status):
         elif peak is not None:
             suffix = f"({peak:.0f}%)"
         edge = text(page, right, 442, suffix, 16, LATIN, right=True)
-        text(page, edge - (6 if suffix else 0), 442, "—" if value is None else f"{value:.0f}%",
+        gap = (12 if name == "ram" else 6) if suffix else 0
+        text(page, edge - gap, 442, "—" if value is None else f"{value:.0f}%",
              22, SEMIBOLD, right=True)
         if value is not None and value > 0:
             draw.rectangle((left, 458, left + round((right - left) * min(value, 100) / 100), 462), fill=0)
@@ -250,9 +252,7 @@ def draw_batteries(page, batteries):
         device = batteries.get(key, {})
         level = None if device.get("last_known") else device.get("percent")
         box = (x - 15, y - 15, x + 15, y + 15)
-        if level is None:
-            draw.ellipse(box, outline=0)
-        else:
+        if level is not None:
             segments = (level + 9) // 10
             for segment in range(10):
                 angle = -90 + segment * 36

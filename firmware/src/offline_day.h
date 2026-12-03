@@ -2,7 +2,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-void offlineSetup(uint8_t *frame, size_t frameBytes, void (*drawFull)());
+void offlineSetup(uint8_t *frame, const uint8_t *previous, size_t frameBytes, void (*drawFull)(),
+                  void (*drawMinute)(bool,uint32_t), bool (*minuteReady)());
 bool offlineCommand(const char *line);
 void offlineTick();
 void offlineStop();

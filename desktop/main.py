@@ -311,7 +311,9 @@ def handshake(device):
             device.write(b"\nHELLO\n")
             next_hello = time.monotonic() + 0.5
         line = device.readline().decode("ascii", errors="replace").strip()
-        if line == "OFFLINE EINK1 DAY1":
+        if line == "OFFLINE EINK1 TERM1":
+            device.term_capable = True
+        elif line == "OFFLINE EINK1 DAY1":
             offline = True
         elif line == READY:
             print(f"[ESP32] {line}", flush=True)
@@ -346,10 +348,19 @@ def query_day_state(device, command="DAY?"):
             or not all(re.fullmatch(r"(?:-|[0-9A-Fa-f]{8})", fields[i]) for i in (3, 6))
             or int(fields[7]) > 86435 or int(fields[8]) > 32):
         raise tagged(ValueError("设备返回的离线状态无效。"), "EPD-003")
-    return {"playing": fields[0] == "1", "clock_epoch": int(fields[1]), "day_start": int(fields[2]),
+    state = {"playing": fields[0] == "1", "clock_epoch": int(fields[1]), "day_start": int(fields[2]),
             "package_crc32": None if fields[3] == "-" else fields[3].upper(), "page_from": int(fields[4]),
             "displayed_at": int(fields[5]), "displayed_crc32": None if fields[6] == "-" else fields[6].upper(),
             "retry_after_s": int(fields[7]), "capacity_pages": int(fields[8])}
+    if getattr(device, "term_capable", False) is True:
+        device.write(b"TERM?\n")
+        details = day_response(device, "TERMSTATE")
+        if (len(details) != 4 or details[2] not in ("NONE", "PART", "FULL")
+                or any(not re.fullmatch(r"[0-9]{1,10}", details[i]) for i in (0, 1, 3))):
+            raise tagged(ValueError("设备返回的学期课表状态无效。"), "EPD-003")
+        state.update(term_end=int(details[0]), course_count=int(details[1]),
+                     term_refresh=details[2], term_state=int(details[3]))
+    return state
 
 
 def serial_device(port_name, baudrate):

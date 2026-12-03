@@ -22,7 +22,7 @@ from PySide6.QtCore import QThread, Signal
 
 import main as backend
 from control_commands import OPTIONS
-from offline_transfer import device_action
+from offline_transfer import device_action, pending_sync
 from shared_todos import TodoStore
 from terminal_errors import CATALOG, code_for, notice, tagged
 
@@ -410,6 +410,12 @@ class FrameWorker(QThread):
             with redirect_stdout(LogStream(self.log.emit)):
                 port = backend.resolve_port(settings.port) if self.send else None
                 self.port = port
+                if self.send and settings.content == "status" and settings.dashboard_style == "timetable":
+                    update = pending_sync(self.refresh_state, settings.interval)
+                    if update:
+                        sync = device_action(update, port, settings, self.refresh_state, self.isInterruptionRequested)
+                        if sync["status"] != "skipped":
+                            self.log.emit(sync["message"])
                 if queue and queue.frame is not None and port != queue.layout[0]:
                     raise tagged(RuntimeError("设备已切换，等待重新全刷。"), "EPD-008")
                 self.phase.emit("正在生成画面")

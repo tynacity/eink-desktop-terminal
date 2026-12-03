@@ -1,0 +1,73 @@
+import json
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zlib
+
+from agenda.timetable import database_path, import_file, change_lesson
+from shared_todos import TodoStore
+from offline_term import make_term, render_term, summary
+from offline_transfer import device_action, pending_sync
+
+
+class OfflineTermTests(unittest.TestCase):
+    def test_duplicate_sync_skips_flash_and_a_replaced_package_is_preserved(self):
+        with TemporaryDirectory() as tmp, patch("main.serial_device") as serial, \
+             patch("main.handshake",return_value=True), patch("main.require_transfers_enabled"), \
+             patch("main.query_day_state") as query, patch("offline_transfer.make_term",return_value=b"demo"), \
+             patch("offline_transfer.summary",return_value={"from":"A","through":"B","courses":2}), \
+             patch("offline_transfer.source_revision",return_value=[180,1]) as revision:
+            peer=serial.return_value.__enter__.return_value
+            peer.term_capable=True
+            checksum=f"{zlib.crc32(b'demo'):08X}"
+            query.return_value={"package_crc32":checksum}
+            state=SimpleNamespace(path=Path(tmp)/"clock.json")
+            settings=SimpleNamespace(baudrate=460800,interval=180)
+            def send(request):
+                return device_action(request,"test",settings,state,lambda:False)
+            self.assertEqual(send({"operation":"sync"})["status"],"ok")
+            peer.write.assert_not_called()
+            self.assertIsNone(pending_sync(state,180))
+            revision.return_value=[180,2]
+            request=pending_sync(state,180)
+            self.assertEqual(request["previous"],checksum)
+            query.return_value={"package_crc32":"12345678"}
+            self.assertEqual(send(request)["status"],"skipped")
+            peer.write.assert_not_called()
+
+    def test_weekend_endpoints_break_reschedule_and_saved_todos(self):
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            source = directory / "table.json"
+            source.write_text(json.dumps({
+                "version": 1, "term": {"name":"测试", "first_week":15, "last_week":16,
+                                         "start_date":"2026-11-30"},
+                "periods":[["09:00","09:50"],["10:10","11:00"]],
+                "courses":[{"key":"fri","name":"示例甲","room":"A","weekday":5,"first":1,"last":2},
+                           {"key":"mon","name":"示例乙","room":"B","weekday":1,"first":1,"last":2}]}),
+                encoding="utf8")
+            path = database_path(directory)
+            import_file(path, source)
+            change_lesson(path,"2026-11-30/mon",{"cancelled":True})
+            change_lesson(path,"2026-12-07/mon",{"room":"C"})
+            original = make_term(directory)
+            store = TodoStore(directory)
+            store.apply("add",text="带书")
+            packet = make_term(directory)
+            self.assertEqual(packet,make_term(directory))
+            self.assertEqual((summary(packet)["courses"],summary(packet)["todos"]),(3,1))
+            scenes = [("11-29T21:00","unrecorded",None), ("12-04T09:55","in_class",15),
+                      ("12-04T11:00","classes_finished",15), ("12-05T00:00","free",15),
+                      ("12-06T23:59","free",15), ("12-07T00:00","next_class",16),
+                      ("12-07T09:00","in_class",16), ("12-14T00:00","ended",None)]
+            for stamp, state, week in scenes:
+                at = datetime.fromisoformat("2026-"+stamp)
+                frame, result = render_term(packet, at)
+                self.assertEqual((result["state"],result["week"]),(state,week))
+                self.assertEqual(len(frame),38880)
+                self.assertNotEqual(frame,render_term(original,at)[0])
+            with self.assertRaises(ValueError):
+                render_term(packet[:-100],at)

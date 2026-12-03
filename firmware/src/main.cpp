@@ -38,6 +38,7 @@ static void sleepPartial() {
 }
 
 static void announceReady() {
+    Serial.println("OFFLINE EINK1 TERM1");
     Serial.println("OFFLINE EINK1 DAY1");
     Serial.printf("READY EINK1 %d %d %u\n", EPD_WIDTH, EPD_HEIGHT,
                   static_cast<unsigned>(kFrameBytes));
@@ -51,6 +52,42 @@ static void drawOfflineFull() {
     EPD_Init();
     EPD_WhiteScreen_ALL(frame);
     EPD_DeepSleep();
+    SPI.endTransaction();
+}
+
+// Online and autonomous minutes use exactly the same panel waveforms and baseline.
+static void drawBase(bool minute, uint32_t checksum) {
+    EPD_Init();
+    EPD_SetRAMValue_BaseMap(frame);
+    EPD_Init_Part();
+    memcpy(previousFrame, frame, kFrameBytes);
+    partialActive = true;
+    partialCount = 0;
+    fastCount = 5;
+    partialUpdatedAt = millis();
+    minuteValid = minute;
+    minuteCrc = checksum;
+}
+
+static void drawMinutePartial(uint32_t checksum) {
+    EPD_Init_Part();
+    EPD_Dis_PartAll(frame, previousFrame);
+    EPD_DeepSleep();
+    memcpy(previousFrame, frame, kFrameBytes);
+    partialUpdatedAt = millis();
+    minuteCrc = checksum;
+    minuteValid = ++partialCount < 5;
+}
+
+static bool minuteReady() {
+    return minuteValid && !partialActive && millis() - partialUpdatedAt >= kMinuteWakeDelayMs;
+}
+
+static void drawOfflineMinute(bool full, uint32_t checksum) {
+    sleepPartial();
+    SPI.beginTransaction(SPISettings(10000000, MSBFIRST, SPI_MODE0));
+    if (full) drawBase(true, checksum);
+    else drawMinutePartial(checksum);
     SPI.endTransaction();
 }
 
@@ -145,25 +182,10 @@ static void receiveFrame(uint32_t id, uint32_t expectedCrc, Refresh refresh) {
     const char *mode;
     if (refresh == Refresh::Base || refresh == Refresh::MinuteBase) {
         mode = refresh == Refresh::MinuteBase ? "MINUTE_FULL" : "BASE";
-        EPD_Init();
-        EPD_SetRAMValue_BaseMap(frame);
-        EPD_Init_Part();
-        memcpy(previousFrame, frame, kFrameBytes);
-        partialActive = true;
-        partialCount = 0;
-        fastCount = 5;  // A subsequent fast session will start with a full refresh.
-        partialUpdatedAt = millis();
-        minuteValid = refresh == Refresh::MinuteBase;
-        minuteCrc = expectedCrc;
+        drawBase(refresh == Refresh::MinuteBase, expectedCrc);
     } else if (refresh == Refresh::MinutePartial) {
         mode = "WAKE_PART";
-        EPD_Init_Part();
-        EPD_Dis_PartAll(frame, previousFrame);
-        EPD_DeepSleep();
-        memcpy(previousFrame, frame, kFrameBytes);
-        partialUpdatedAt = millis();
-        minuteCrc = expectedCrc;
-        minuteValid = ++partialCount < 5;
+        drawMinutePartial(expectedCrc);
     } else if (refresh == Refresh::Partial) {
         mode = "PART";
         EPD_Dis_PartAll(frame, previousFrame);
@@ -249,7 +271,7 @@ void setup() {
     pinMode(A16, OUTPUT);
     pinMode(A17, OUTPUT);
     SPI.begin(18, -1, 23, 27);
-    offlineSetup(frame, kFrameBytes, drawOfflineFull);
+    offlineSetup(frame, previousFrame, kFrameBytes, drawOfflineFull, drawOfflineMinute, minuteReady);
     delay(100);
     // Leave the retained picture untouched until a complete, valid frame arrives.
     announceReady();

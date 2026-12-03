@@ -27,6 +27,7 @@ from control_commands import OPTIONS, add_controls, image_options, settings_reco
 from shared_todos import TodoStore
 from image_processing import image_frame, load_image
 from offline_day import export_day, simulate
+from offline_term import export_term, render_term, MAX_BYTES
 from terminal_errors import CATALOG, JsonParser, catalog_result, code_for, describe, tagged
 
 
@@ -425,14 +426,23 @@ def run_command(args):
         try:
             if args.operation == "export":
                 return export_day(args.date, args.output, args.data_dir)
-            if args.operation in ("install", "start", "status"):
+            if args.operation == "export-term":
+                return export_term(args.output, args.data_dir, args.interval)
+            if args.operation in ("install", "sync", "start", "status"):
                 request = {"command": name, "operation": args.operation}
                 if args.operation == "install":
                     request["package"] = str(args.package.resolve())
                 return control(request)
             if args.package.resolve() == args.output.resolve():
                 raise ValueError("请将预览图保存到另一个文件。")
-            frame, playback = simulate(args.package, args.at, start_at=args.start, interval=args.interval)
+            if args.package.suffix.lower() == ".einkterm":
+                if args.start is not None:
+                    raise ValueError("学期课表按指定时刻预览，无需指定开始时间。")
+                if args.package.stat().st_size > MAX_BYTES:
+                    raise ValueError("学期课表超出设备容量。")
+                frame, playback = render_term(args.package.read_bytes(), args.at)
+            else:
+                frame, playback = simulate(args.package, args.at, start_at=args.start, interval=args.interval)
             return {**save_export(frame, args.output), **playback}
         except ValueError as error:
             code = code_for(error, "INPUT-001")
@@ -515,9 +525,14 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("errors", help="查询错误码").add_argument("code", nargs="?")
     commands.add_parser("status", help="Report port, availability, cooldown and last confirmed frame")
-    offline = commands.add_parser("offline", help="导出、写入和显示一天的离线课表")
+    offline = commands.add_parser("offline", help="同步、预览和显示离线课表")
     modes = offline.add_subparsers(dest="operation", required=True)
     modes.add_parser("install", help="将课表保存到设备").add_argument("package", type=Path)
+    modes.add_parser("sync", help="把个人终端当前的学期课表和待办同步到设备")
+    term = modes.add_parser("export-term", help="导出已确认的整个学期和待办")
+    term.add_argument("--output", type=Path, required=True, metavar="FILE.einkterm")
+    term.add_argument("--data-dir", type=Path, help="读取个人终端的其他数据目录")
+    term.add_argument("--interval", type=int, default=180, help="全刷最短间隔（秒）")
     modes.add_parser("start", help="同步北京时间并开始离线换页")
     modes.add_parser("status", help="读取设备上已存的课表、当前画面和剩余等待时间")
     export = modes.add_parser("export", help="导出指定日期的课程与已同步的待办")
