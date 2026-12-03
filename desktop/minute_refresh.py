@@ -1,7 +1,9 @@
 """Minute slots and confirmed display state for the 648 × 480 timetable home."""
 
-# The performance strip starts above its rule at y=422. Rows are byte aligned.
-FOOTER = 421 * (648 // 8)
+ROW_BYTES = 648 // 8
+FOOTER = 421 * ROW_BYTES
+# Exclusive bounds on byte boundaries. Only the battery rings can change in the footer during a partial.
+BATTERY_AREA = (544, 432, 624, 464)
 MAX_CHANGED_PIXELS = 648 * 480 * 4 // 100
 
 
@@ -25,7 +27,12 @@ class MinuteQueue:
         if self.frame is None:
             return "minute_full", candidate
         if self.partials < 5 and layout == self.layout:
-            frozen = candidate[:FOOTER] + self.frame[FOOTER:]
+            frozen = bytearray(candidate[:FOOTER] + self.frame[FOOTER:])
+            left, top, right, bottom = BATTERY_AREA
+            for row in range(top, bottom):
+                start, end = row * ROW_BYTES + left // 8, row * ROW_BYTES + right // 8
+                frozen[start:end] = candidate[start:end]
+            frozen = bytes(frozen)
             if frozen == self.frame:
                 return "unchanged", None
             changed = int.from_bytes(frozen, "big") ^ int.from_bytes(self.frame, "big")

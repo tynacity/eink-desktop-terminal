@@ -6,6 +6,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from minute_refresh import BATTERY_AREA
+
 
 BASE = Path(__file__).with_name("home-base-648x480.png")
 REGULAR, BOLD = "msyh.ttc", "msyhbd.ttc"
@@ -218,17 +220,21 @@ def draw_todos(page, todos, size):
 
 def draw_metrics(page, status):
     draw = ImageDraw.Draw(page)
-    for left, right, name in ((24, 209, "cpu"), (231, 416, "gpu"), (438, 623, "ram")):
+    for left, right, name, label in ((24, 178, "cpu", "CPU"), (196, 350, "gpu", "GPU"),
+                                     (368, 535, "ram", "内存")):
+        text(page, left, 442, label, 16, BOLD)
+        draw.line((left, 460, right, 460), fill=0)
         value = status.get(name + "_avg", status.get(name))
         peak = status.get(name + "_peak")
         suffix = ""
         if name == "ram" and status.get("ram_used") is not None:
-            suffix = f"{status['ram_used']:.1f} GiB"
+            used = status["ram_used"]
+            suffix = f"{used / 1024:.1f} TiB" if used >= 1024 else f"{used:.1f} GiB"
         elif peak is not None:
             suffix = f"({peak:.0f}%)"
-        edge = text(page, right, 442, suffix, 17, LATIN, right=True)
-        text(page, edge - (8 if suffix else 0), 442, "—" if value is None else f"{value:.0f}%",
-             23, SEMIBOLD, right=True)
+        edge = text(page, right, 442, suffix, 16, LATIN, right=True)
+        text(page, edge - (6 if suffix else 0), 442, "—" if value is None else f"{value:.0f}%",
+             22, SEMIBOLD, right=True)
         if value is not None and value > 0:
             draw.rectangle((left, 458, left + round((right - left) * min(value, 100) / 100), 462), fill=0)
         if peak is not None:
@@ -238,24 +244,32 @@ def draw_metrics(page, status):
 
 def draw_batteries(page, batteries):
     draw = ImageDraw.Draw(page)
-    for key, label, center in (("headset", "耳机", 373), ("mouse", "鼠标", 426)):
-        device = batteries.get(key)
-        if not device:
-            continue
-        level = device["percent"]
-        box = (center - 19, 16, center + 19, 54)
+    left, top, right, bottom = BATTERY_AREA
+    y = (top + bottom) // 2
+    for key, x in (("headset", left + 22), ("mouse", right - 17)):
+        device = batteries.get(key, {})
+        level = None if device.get("last_known") else device.get("percent")
+        box = (x - 15, y - 15, x + 15, y + 15)
         if level is None:
-            for angle in range(-90, 270, 30):
-                draw.arc(box, angle, angle + 16, fill=0, width=2)
-            value = "—"
+            draw.ellipse(box, outline=0)
         else:
-            draw.ellipse(box, outline=0, width=1)
-            if level:
-                draw.arc(box, -90, -90 + round(360 * level / 100), fill=0, width=4)
-            value = f"~{level}" if device.get("last_known") else f"{level}%"
-        size = 12 if len(value) >= 4 else 15
-        text(page, center - round(font(SEMIBOLD, size).getlength(value) / 2), 35, value, size, SEMIBOLD)
-        text(page, center - 15, 65, label, 15)
+            segments = (level + 9) // 10
+            for segment in range(10):
+                angle = -90 + segment * 36
+                draw.arc(box, angle + 3, angle + 32, fill=0, width=4 if segment < segments else 1)
+        if key == "headset":
+            draw.arc((x - 7, y - 7, x + 7, y + 7), 180, 360, fill=0, width=2)
+            for side in (x - 8, x + 5):
+                draw.rounded_rectangle((side, y - 1, side + 3, y + 6), radius=1, fill=0)
+        else:
+            draw.rounded_rectangle((x - 6, y - 8, x + 6, y + 8), radius=6, outline=0, width=2)
+            draw.line((x - 5, y - 1, x + 5, y - 1), fill=0)
+            draw.line((x, y - 7, x, y - 1), fill=0)
+            draw.rectangle((x - 1, y - 5, x + 1, y - 3), fill=0)
+        if level is None:
+            slash = (x - 12, y + 12, x + 12, y - 12)
+            draw.line(slash, fill=1, width=4)
+            draw.line(slash, fill=0, width=2)
 
 
 def render_home(status, now, data, size, dark_header, border, show_metrics, todos, avatar_path, agent_label,
@@ -275,11 +289,9 @@ def render_home(status, now, data, size, dark_header, border, show_metrics, todo
         text(page, 270, 47, weekday, 20)
         text(page, RIGHT, 44, "离线课表", 22, BOLD, right=True)
     else:
-        batteries = status.get("batteries") or {}
         text(page, LEFT, 44, now.strftime("%H:%M"), 60, NUMBERS)
         text(page, 220, 30, f"{now.month}月{now.day}日", 24, BOLD)
-        text(page, 220, 57, weekday, 17, width=131 if batteries else None)
-        draw_batteries(page, batteries)
+        text(page, 220, 57, weekday, 17)
     if offline_synced_at is None and avatar_path:
         with Image.open(avatar_path) as avatar:
             page.paste(avatar, (458, 16))
@@ -297,10 +309,13 @@ def render_home(status, now, data, size, dark_header, border, show_metrics, todo
     focus(page, data, now, hero, offline=offline_synced_at is not None)
     draw_todos(page, todos, size)
     draw_agenda(page, following(data, now.isoformat(timespec="minutes"), hero), now, not todos, size)
-    if show_metrics and offline_synced_at is None:
+    metrics = show_metrics and offline_synced_at is None
+    # The original artwork has full-width meter labels and tracks here.
+    draw.rectangle((LEFT, 426 if metrics else 420, RIGHT, 468), fill=1)
+    if metrics:
         draw_metrics(page, status)
+    if offline_synced_at is None:
+        draw_batteries(page, status.get("batteries") or {})
     else:
-        draw.rectangle((LEFT, 420, RIGHT, 468), fill=1)
-        if offline_synced_at is not None:
-            text(page, LEFT, 446, f"上次同步  {offline_synced_at:%m/%d %H:%M}", 19)
+        text(page, LEFT, 446, f"上次同步  {offline_synced_at:%m/%d %H:%M}", 19)
     return page
