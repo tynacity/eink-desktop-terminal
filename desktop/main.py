@@ -311,7 +311,9 @@ def handshake(device):
             device.write(b"\nHELLO\n")
             next_hello = time.monotonic() + 0.5
         line = device.readline().decode("ascii", errors="replace").strip()
-        if line == "OFFLINE EINK1 TERM1":
+        if line == "OFFLINE EINK1 LINK1":
+            device.link_capable = True
+        elif line == "OFFLINE EINK1 TERM1":
             device.term_capable = True
         elif line == "OFFLINE EINK1 DAY1":
             offline = True
@@ -360,6 +362,13 @@ def query_day_state(device, command="DAY?"):
             raise tagged(ValueError("设备返回的学期课表状态无效。"), "EPD-003")
         state.update(term_end=int(details[0]), course_count=int(details[1]),
                      term_refresh=details[2], term_state=int(details[3]))
+    if getattr(device, "link_capable", False) is True:
+        device.write(b"LINK?\n")
+        mode = day_response(device, "LINKSTATE")
+        if (len(mode) != 2 or mode[0] not in ("FOLLOW", "AUTO", "MANUAL", "OFF")
+                or not re.fullmatch(r"[0-9]{1,5}", mode[1])):
+            raise tagged(ValueError("设备返回的联机状态无效。"), "EPD-003")
+        state.update(link_mode=mode[0].lower(), link_remaining_s=int(mode[1]))
     return state
 
 
@@ -385,7 +394,7 @@ def sleep_display(port_name, baudrate):
 
 
 def send_frame(port_name, payload, refresh="full", baudrate=BAUDRATE, on_payload_start=None,
-               should_abort=None, previous_crc=None, before_header=None):
+               should_abort=None, previous_crc=None, before_header=None, follow_home=False):
     if len(payload) != FRAME_BYTES:
         raise ValueError(f"Expected {FRAME_BYTES} payload bytes.")
     if refresh not in REFRESH_COMMANDS:
@@ -399,7 +408,8 @@ def send_frame(port_name, payload, refresh="full", baudrate=BAUDRATE, on_payload
     try:
         device.open()
         if handshake(device) is True:
-            state = query_day_state(device, "DAYLIVE")
+            command = f"LINK {int(time.time())}" if follow_home and getattr(device, "link_capable", False) is True else "DAYLIVE"
+            state = query_day_state(device, command)
             if state["page_from"]:
                 print(f"[ESP32] 设备最近显示 {state['displayed_crc32']}，剩余等待 {state['retry_after_s']} 秒。", flush=True)
             if state["retry_after_s"]:

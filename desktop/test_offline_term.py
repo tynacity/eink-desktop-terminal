@@ -14,6 +14,26 @@ from offline_transfer import device_action, pending_sync
 
 
 class OfflineTermTests(unittest.TestCase):
+    def test_link_checks_capability_and_device_status_does_not_reset_clock(self):
+        with patch("main.serial_device") as serial, patch("main.handshake", return_value=True), \
+             patch("main.require_transfers_enabled"), patch("main.query_day_state") as query, \
+             patch("offline_transfer.time.time", return_value=1800000000):
+            device = serial.return_value.__enter__.return_value
+            settings = SimpleNamespace(baudrate=460800)
+            def run(operation):
+                return device_action({"operation": operation}, "port", settings, None, lambda: False)
+            device.link_capable = False
+            self.assertEqual(run("link")["status"], "unsupported")
+            query.assert_not_called()
+            device.link_capable = True
+            query.return_value = {"link_mode": "auto", "playing": True}
+            self.assertEqual(run("status")["link_mode"], "auto")
+            query.assert_called_once_with(device)
+            run("link")
+            query.assert_called_with(device, "LINK 1800000000")
+            run("unlink")
+            query.assert_called_with(device, "LINKOFF")
+
     def test_duplicate_sync_skips_flash_and_a_replaced_package_is_preserved(self):
         with TemporaryDirectory() as tmp, patch("main.serial_device") as serial, \
              patch("main.handshake",return_value=True), patch("main.require_transfers_enabled"), \

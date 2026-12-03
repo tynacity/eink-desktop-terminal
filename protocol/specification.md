@@ -4,6 +4,10 @@
 
 ## 学期离线课表
 
+支持自动切换的固件额外在 `READY` 前声明 `OFFLINE EINK1 LINK1`。在联机课表首页自动更新期间，控制台发送 `LINK <Unix秒>` 校时，设备回复 `DAYSTATE`。已存学期课表时，150 秒没有收到新的 `LINK` 即进入自动离线模式。电脑以约 60 秒为间隔联系主板，刷新首页的握手也可续期。联系与校时不写闪存、不触发刷新，也不会缩短全刷保护间隔。
+
+`LINK?` 是只读查询，回复 `LINKSTATE <FOLLOW|AUTO|MANUAL|OFF> <剩余联系秒数>`，依次表示联机跟随、自动离线、手动离线、暂停。`LINKOFF` 取消自动切换，保留手动离线播放，回复 `DAYSTATE`。`DAYPLAY` 改用手动离线模式。`DAYLIVE` 和 `SLEEP` 均取消自动切换。主板复位后等待电脑校时。
+
 学期格式也使用下述双槽、传输分块、提交校验和 `DAYPLAY` / `DAYLIVE`。固件另在 `READY` 前声明 `OFFLINE EINK1 TERM1`。`DAYSTATE` 保持九个字段。
 
 | 学期指令 | 设备回复和行为 |

@@ -187,9 +187,12 @@ class MainWindow(QMainWindow):
         self.eject_replies = []
         self.ejected_port = None
         self.connected_port = None
+        self.link_port = None
+        self.next_link = 0.0
         self.retry_at = 0.0
         self.quitting = False
         self.quit_finished = False
+        self.quit_unlink_port = None
         self.external_stop_pending = False
         self.update_count = 0
         self.last_error = ""
@@ -769,6 +772,7 @@ class MainWindow(QMainWindow):
     def check_ejected_port(self, port):
         if port != self.connected_port:
             self.minute_queue = None
+            self.next_link = 0.0
         self.connected_port = port
         if self.removal == "safe_to_unplug" and port != self.ejected_port:
             self.removal = "eject_unconfirmed"
@@ -926,10 +930,15 @@ class MainWindow(QMainWindow):
                 self.notice.setText(f"图片未导出 · {notice(code_for(error, 'STORE-005'), error)}")
 
     def upload_image(self):
-        if (self.image_payload is None or self.worker is not None or self.quitting or self.external_stop_pending
+        if (self.image_payload is None or (self.worker is not None and not self.link_worker())
+                or self.quitting or self.external_stop_pending
                 or self.image_preview_timer.isActive() or self.system_pauses):
             return
         self.submit_image(self.image_payload)
+
+    def link_worker(self):
+        request = getattr(self.worker, "offline_request", None)
+        return request is not None and request["operation"] in ("link", "unlink")
 
     def cli_busy(self):
         return bool(self.worker is not None or self.pending_kind or self.quitting or
@@ -1185,6 +1194,7 @@ class MainWindow(QMainWindow):
             return "not_sent"
         self.settings = settings
         self.automatic = False
+        self.next_link = 0.0
         self.update_summary()
         if reply:
             self.push_reply = reply
@@ -1325,6 +1335,7 @@ class MainWindow(QMainWindow):
                 self.notice.setText(notice(code_for(error, "STORE-005"), error))
                 return
             self.automatic = True
+            self.next_link = 0.0
             self.retry_at = 0
             self.last_error = ""
             self.log_message("自动更新已开始。USB 断开时等待重连。")
@@ -1334,6 +1345,7 @@ class MainWindow(QMainWindow):
         self.stop_updates() if self.automatic else self.start_updates()
 
     def stop_updates(self):
+        self.next_link = 0.0
         self.automatic = False
         self.resume_automatic = False
         self.pending_kind, self.pending_payload = "", None
@@ -1399,6 +1411,7 @@ class MainWindow(QMainWindow):
     def finish_eject(self, error):
         if error is None:
             self.removal = "safe_to_unplug"
+            self.link_port = None
             message = "可以拔出 USB 线。屏幕会保留当前画面。"
             result = {"status": "ok", "safe_to_unplug": True, "port": self.ejected_port}
         else:
@@ -1431,6 +1444,7 @@ class MainWindow(QMainWindow):
             else:
                 self.removal = self.ejected_port = None
                 self.automatic = record.get("automatic") is True and self.settings.content == "status"
+                self.next_link = 0.0
                 self.retry_at = 0
                 if not self.automatic:
                     self.release_transport()
@@ -1489,6 +1503,7 @@ class MainWindow(QMainWindow):
         self.resume_automatic = False
         self.retry_at = 0
         self.next_port_check = 0
+        self.next_link = 0.0
         self.timer.start(500)
         self.notice.setText("系统已恢复。重新检测 USB，并等待完整刷新间隔；手动暂停和图片模式保持暂停。")
         self.log_message(self.notice.text())
@@ -1506,6 +1521,10 @@ class MainWindow(QMainWindow):
             self.worker.battery_samples = self.battery_samples
         self.worker.offline_request = offline_request
         if send and offline_request is None:
+            self.worker.follow_home = (self.automatic and self.worker.settings.content == "status"
+                                       and self.worker.settings.dashboard_style == "timetable")
+            if self.worker.follow_home:
+                self.link_port = self.connected_port
             if minute_queue:
                 self.worker.minute_queue = minute_queue
                 self.worker.minute_slot = minute_queue.slot
@@ -1523,9 +1542,30 @@ class MainWindow(QMainWindow):
 
     def handle_offline_result(self, result):
         op = self.worker.offline_request["operation"]
+        if op in ("link", "unlink"):
+            self.last_result = "idle"
+            if result["status"] in ("ok", "unsupported"):
+                if op == "unlink" or result.get("link_mode") != "follow":
+                    self.link_port = None
+                if op == "link" and result.get("page_from"):
+                    # A frame drawn offline invalidates the computer's partial-refresh baseline.
+                    self.minute_queue = None
+                    if result["retry_after_s"] > self.refresh_state.remaining():
+                        try:
+                            self.refresh_state.hold(result["retry_after_s"])
+                        except OSError as error:
+                            self.log_message(notice(code_for(error, "STORE-005"), error))
+            elif result["status"] != "cancelled":
+                message = result.get("message", "设备连接暂时不可用。")
+                if message != self.last_error:
+                    self.log_message(message)
+                    self.last_error = message
+                self.next_link = time.monotonic() + 10
+            return
         if op == "start" and result["status"] in ("ok", "unconfirmed"):
             self.automatic = self.resume_automatic = False
             self.minute_queue = None
+            self.link_port = None
         self.last_result = "idle" if result["status"] == "ok" else "waiting"
         message = result["message"]
         if result["status"] == "ok" and op == "status":
@@ -1582,6 +1622,8 @@ class MainWindow(QMainWindow):
             else:
                 reply({"status": "not_sent", "message": message, "code": self.worker.issue_code or "CTL-008"})
         if kind == "confirmed":
+            if self.worker.follow_home and self.automatic:
+                self.next_link = time.monotonic() + 60
             self.update_count += 1
             self.preview_tag.setText("设备已确认")
             self.preview_caption.setText(f"648 × 480  ·  设备已确认显示  ·  耗时 {elapsed:.2f} 秒")
@@ -1655,7 +1697,7 @@ class MainWindow(QMainWindow):
         elif self.minute_queue is None:
             self.minute_queue = MinuteQueue(wall)
         queue = self.minute_queue
-        due = queue.due(wall) if queue else False
+        due = queue.due(wall) if queue and self.worker is None else False
         if (self.battery_samples is not None and self.automatic and not self.quitting and not self.removal
                 and self.settings.content == "status" and self.settings.dashboard_style == "timetable"):
             self.battery_samples.sample_if_due()
@@ -1674,6 +1716,14 @@ class MainWindow(QMainWindow):
                 self.launch_worker(True, payload)
             elif not queue and not remaining and self.automatic and time.monotonic() >= self.retry_at:
                 self.launch_worker(True)
+        if (self.worker is None and self.connected_port and not self.removal and not self.quitting
+                and not self.external_stop_pending and time.monotonic() >= self.next_link):
+            follow = self.automatic and self.settings.content == "status" and self.settings.dashboard_style == "timetable"
+            if (follow or self.link_port == self.connected_port) and self.acquire_transport():
+                self.next_link = time.monotonic() + 60
+                self.link_port = self.connected_port
+                self.launch_worker(True, settings_override=replace(self.settings, port=self.connected_port),
+                                   offline_request={"operation": "link" if follow else "unlink"})
         if self.worker is None:
             if self.pending_kind:
                 target = "自定义图片" if self.pending_kind == "image" else "电脑状态页"
@@ -1708,7 +1758,7 @@ class MainWindow(QMainWindow):
         self.send_button.setEnabled(not active and not self.automatic and not self.pending_kind and not self.refresh_state.remaining()
                                     and not self.quitting and not self.external_stop_pending)
         self.preview_button.setEnabled(not active and not self.quitting)
-        self.image_upload_button.setEnabled(self.image_payload is not None and not active and not self.quitting
+        self.image_upload_button.setEnabled(self.image_payload is not None and (not active or self.link_worker()) and not self.quitting
                                             and not self.external_stop_pending and not self.pending_kind
                                             and not self.image_preview_timer.isActive())
         self.cancel_upload_button.setVisible(bool(self.pending_kind))
@@ -1826,6 +1876,9 @@ class MainWindow(QMainWindow):
             event.accept()
 
     def quit_app(self):
+        if (not self.quitting and not self.automatic and not self.removal and not self.system_pauses
+                and self.link_port == self.connected_port):
+            self.quit_unlink_port = self.link_port
         self.quitting = True
         self.automatic = False
         self.pending_kind, self.pending_payload = "", None
@@ -1834,7 +1887,10 @@ class MainWindow(QMainWindow):
         if self.image_source is not None:
             self.save_image_editor()
         if self.worker is not None:
-            self.worker.requestInterruption()
+            if self.link_worker() and self.worker.offline_request["operation"] == "unlink":
+                self.quit_unlink_port = None
+            else:
+                self.worker.requestInterruption()
             self.notice.setText("正在等待当前任务结束，随后退出程序…")
             self.refresh_controls()
         else:
@@ -1844,6 +1900,12 @@ class MainWindow(QMainWindow):
         self.start_eject_when_idle()
         if self.quit_finished or self.worker is not None or self.eject_worker is not None:
             return
+        if self.quit_unlink_port:
+            port, self.quit_unlink_port = self.quit_unlink_port, None
+            if self.acquire_transport():
+                self.launch_worker(True, settings_override=replace(self.settings, port=port),
+                                   offline_request={"operation": "unlink"})
+                return
         self.quit_finished = True
         self.release_transport()
         self.log_message("控制台已退出，后台更新已停止。")

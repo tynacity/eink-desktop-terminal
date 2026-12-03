@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <cinttypes>
+#include <cstdlib>
 
 namespace {
 constexpr size_t sector = 4096, maxEntries = 32, chunk = 8192;
@@ -31,6 +32,8 @@ int current = -1;
 bool playing = false, clockSet = false, knownFrame = false, storageChecked = false;
 uint32_t anchorEpoch, screenCrc, pageFrom, displayedAt;
 int64_t anchorMs, protectedUntil, lastDraw = -1, checkedMinute = -1;
+constexpr int64_t linkTimeoutMs = 150000;
+int64_t linkUntil = 0;
 int64_t ms() { return esp_timer_get_time() / 1000; }
 uint32_t now() { return clockSet ? anchorEpoch + (ms() - anchorMs) / 1000 : 0; }
 uint32_t remaining() {
@@ -154,6 +157,7 @@ void install(uint32_t id, uint32_t bytes, uint32_t expected, bool term, bool syn
     day = candidate;
     // Storing a package never turns autonomous playback on.
     playing = resume;
+    if (!sync || !day.termEnd) linkUntil = 0;
     checkedMinute = -1;
     termShown = false;
     Serial.printf("DAYSTORED %lu %08lX\n", (unsigned long)id, (unsigned long)expected);
@@ -199,6 +203,32 @@ bool offlineCommand(const char *line) {
     if (strcmp(line, "DAYLIVE") == 0) { offlineStop(); report(); return true; }
     uint32_t a, b, c;
     int consumed = 0;
+    if (strcmp(line, "LINK?") == 0) {
+        const char *mode = linkUntil ? (playing ? "AUTO" : "FOLLOW") : (playing ? "MANUAL" : "OFF");
+        int64_t left = std::max<int64_t>(0, linkUntil - ms());
+        Serial.printf("LINKSTATE %s %lu\n", mode, (unsigned long)((left + 999) / 1000));
+        return true;
+    }
+    if (strcmp(line, "LINKOFF") == 0) {
+        if (linkUntil) offlineStop();
+        report();
+        return true;
+    }
+    if (strncmp(line, "LINK ", 5) == 0) {
+        const char *epoch = line + 5;
+        char *end;
+        unsigned long long value = strtoull(epoch, &end, 10);
+        if (*epoch < '0' || *epoch > '9' || *end || !value || value > UINT32_MAX) {
+            Serial.println("ERR HEADER"); return true;
+        }
+        if (playing) offlineStop();
+        anchorEpoch = static_cast<uint32_t>(value);
+        anchorMs = ms();
+        clockSet = true;
+        linkUntil = day.termEnd ? anchorMs + linkTimeoutMs : 0;
+        report();
+        return true;
+    }
     if (strcmp(line,"TERM?")==0) {
         Serial.printf("TERMSTATE %lu %lu %s %lu\n",(unsigned long)day.termEnd,
                       (unsigned long)(day.termEnd?day.head.count:0),
@@ -218,18 +248,34 @@ bool offlineCommand(const char *line) {
     if (sscanf(line+8, "%" SCNu32 " %" SCNu32 "%n",&a,&b,&consumed) != 2 || !consumed ||
         line[8 + consumed] || b > 86435) { Serial.println("ERR HEADER"); return true; }
     if (current < 0 || (!day.termEnd && a >= day.head.midnight + 86400u)) { Serial.println("ERR DAYDATE"); return true; }
+    linkUntil = 0;
     anchorEpoch = a; anchorMs = ms(); clockSet = true; playing = true; checkedMinute = -1;
     protectedUntil = std::max(protectedUntil, anchorMs + int64_t(b)*1000);
     if (lastDraw >= 0) protectedUntil = std::max(protectedUntil, lastDraw + int64_t(day.head.interval)*1000);
     report();
     return true;
 }
-void offlineStop() { playing = false; termShown = false; }
+void offlineStop() {
+    if (playing && lastDraw >= 0)
+        protectedUntil = std::max(protectedUntil, lastDraw + int64_t(day.head.interval)*1000);
+    linkUntil = 0;
+    playing = false;
+    termShown = false;
+}
 bool offlineBlocksFrame() { return playing || remaining() != 0; }
 void offlineOnlineFrame(uint32_t value) {
     lastDraw = ms(); knownFrame = true; screenCrc = value; pageFrom = 0; displayedAt = now();
 }
 void offlineTick() {
+    if (linkUntil && !playing && ms() >= linkUntil) {
+        playing = true;
+        const uint32_t stamp = now();
+        // Losing the host is a page change. Wait for the next minute tick.
+        checkedMinute = stamp % 60 ? int64_t(stamp / 60) : -1;
+        termShown = false;
+        if (lastDraw >= 0)
+            protectedUntil = std::max(protectedUntil, lastDraw + int64_t(day.head.interval)*1000);
+    }
     if (!playing) return;
     uint32_t stamp = now();
     if (checkedMinute == stamp/60) return;
@@ -240,7 +286,7 @@ void offlineTick() {
         TermScene next{};
         if (!map.open(current,day.slot.bytes) ||
             !term_frame(map.bytes(),day.slot.bytes,stamp-stamp%60,frame,&next)) {
-            playing=false; Serial.println("ERR DAYSTORE"); return;
+            offlineStop(); Serial.println("ERR DAYSTORE"); return;
         }
         uint32_t check=crc(frame,frameBytes);
         bool full=!termShown || !minuteReady() || next.day!=shownScene.day ||

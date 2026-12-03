@@ -63,13 +63,14 @@ class DesktopControlTests(unittest.TestCase):
         self.stack.enter_context(patch.object(backend, "resolve_port", return_value="COM9"))
         self.stack.enter_context(patch.object(backend.list_ports, "comports", return_value=[]))
         self.sender = self.stack.enter_context(patch.object(backend, "send_frame", side_effect=self.send))
+        self.stack.enter_context(patch("app_runtime.device_action", return_value={"status": "unsupported"}))
         self.window = app.MainWindow(start_enabled=False)
         self.addCleanup(self.cleanup_window)
         self.pump_until(lambda: self.window.worker is None and self.window.preview_payload is not None
                         and not self.window.image_preview_timer.isActive())
 
     @staticmethod
-    def send(*args, on_payload_start, should_abort=None):
+    def send(*args, on_payload_start, should_abort=None, follow_home=False):
         on_payload_start()
         return 2.5
 
@@ -105,6 +106,31 @@ class DesktopControlTests(unittest.TestCase):
         QTest.qWait(60)
         self.assertEqual(self.sender.call_count, 1)
         self.assertGreaterEqual(self.state.remaining(), 179)
+
+    def test_follow_contacts_board_during_cooldown_and_pause_holds_the_screen(self):
+        w = self.window
+        w.settings.dashboard_style = "timetable"
+        w.settings.refresh = "minute"
+        self.state.hold(180)
+        contacts = []
+
+        def contact(request, port, *_):
+            contacts.append((request["operation"], port))
+            return {"status": "ok", "link_mode": "follow" if request["operation"] == "link" else "off"}
+
+        with patch("app_runtime.device_action", side_effect=contact):
+            w.start_updates()
+            self.pump_until(lambda: w.worker is None and len(contacts) == 1)
+            w.check_ejected_port(None)
+            w.check_ejected_port("COM9")
+            w.tick()
+            self.pump_until(lambda: w.worker is None and len(contacts) == 2)
+            w.stop_updates()
+            self.pump_until(lambda: w.worker is None and len(contacts) == 3)
+            w.tick()
+        self.assertEqual(contacts, [("link", "COM9"), ("link", "COM9"), ("unlink", "COM9")])
+        self.assertGreater(self.state.remaining(), 0)
+        self.sender.assert_not_called()
 
     def test_eject_drains_active_frame_blocks_all_sends_and_restores_follow(self):
         entered, finish = threading.Event(), threading.Event()

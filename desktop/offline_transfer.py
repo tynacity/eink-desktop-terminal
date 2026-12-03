@@ -39,7 +39,16 @@ def device_action(request, port, settings, refresh_state, interrupted):
     try:
         backend.require_transfers_enabled()
         with backend.serial_device(port, settings.baudrate) as device:
-            if not backend.handshake(device):
+            offline = backend.handshake(device)
+            if operation in ("link", "unlink"):
+                if getattr(device, "link_capable", False) is not True:
+                    return {"status": "unsupported"}
+                if interrupted():
+                    return {"status": "cancelled"}
+                backend.require_transfers_enabled()
+                command = f"LINK {int(time.time())}" if operation == "link" else "LINKOFF"
+                return {"status": "ok", **backend.query_day_state(device, command)}
+            if not offline:
                 raise tagged(RuntimeError("请升级设备固件后再使用离线课表。"), "DAY-002")
             state = backend.query_day_state(device)
             if operation in ("install", "sync"):
@@ -121,6 +130,10 @@ def device_action(request, port, settings, refresh_state, interrupted):
                 message = "已开始离线显示，设备会按课表换页。"
             else:
                 message = "设备正在离线显示。" if state["playing"] else "设备已暂停离线换页。"
+                if state.get("link_mode") == "follow":
+                    message = "正在跟随电脑。电脑断开后，设备会显示离线课表。"
+                elif state.get("link_mode") == "auto":
+                    message = "电脑连接已中断，设备正在显示离线课表。"
         return {"status": "ok", "operation": operation, "message": message, **state, **extra}
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         code = code_for(error, "USB-003")

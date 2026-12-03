@@ -362,6 +362,7 @@ class FrameWorker(QThread):
         self.minute_slot = None
         self.lost_base = False
         self.offline_request = None
+        self.follow_home = False
 
     def begin_payload(self):
         with self.refresh_state.lock:
@@ -389,6 +390,13 @@ class FrameWorker(QThread):
         self.issue_code = code
         self.result.emit(kind, notice(code, detail), 0)
 
+    def sync_changed_timetable(self):
+        update = pending_sync(self.refresh_state, self.settings.interval)
+        if update and not self.isInterruptionRequested():
+            sync = device_action(update, self.port, self.settings, self.refresh_state, self.isInterruptionRequested)
+            if sync["status"] != "skipped":
+                self.log.emit(sync["message"])
+
     def run(self):
         settings = self.settings
         if self.offline_request is not None:
@@ -397,6 +405,8 @@ class FrameWorker(QThread):
                     self.port = backend.resolve_port(settings.port)
                     result = device_action(self.offline_request, self.port, settings, self.refresh_state,
                                            self.isInterruptionRequested)
+                    if self.offline_request["operation"] == "link" and result["status"] == "ok":
+                        self.sync_changed_timetable()
             except Exception as error:
                 result = {"status": "not_sent", "code": code_for(error, "USB-003"), "message": str(error)}
             self.offline_result.emit(result)
@@ -411,11 +421,7 @@ class FrameWorker(QThread):
                 port = backend.resolve_port(settings.port) if self.send else None
                 self.port = port
                 if self.send and settings.content == "status" and settings.dashboard_style == "timetable":
-                    update = pending_sync(self.refresh_state, settings.interval)
-                    if update:
-                        sync = device_action(update, port, settings, self.refresh_state, self.isInterruptionRequested)
-                        if sync["status"] != "skipped":
-                            self.log.emit(sync["message"])
+                    self.sync_changed_timetable()
                 if queue and queue.frame is not None and port != queue.layout[0]:
                     raise tagged(RuntimeError("设备已切换，等待重新全刷。"), "EPD-008")
                 self.phase.emit("正在生成画面")
@@ -503,6 +509,8 @@ class FrameWorker(QThread):
                     self.result.emit("preview", "预览已生成，尚未发送到墨水屏。", 0)
                     return
                 self.phase.emit(f"正在刷新 · {port}")
+                if self.follow_home:
+                    transport_options["follow_home"] = True
                 elapsed = backend.send_frame(
                     port, self.payload, mode, settings.baudrate,
                     on_payload_start=self.begin_payload, should_abort=self.system_interrupted.is_set,

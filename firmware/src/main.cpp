@@ -38,6 +38,7 @@ static void sleepPartial() {
 }
 
 static void announceReady() {
+    Serial.println("OFFLINE EINK1 LINK1");
     Serial.println("OFFLINE EINK1 TERM1");
     Serial.println("OFFLINE EINK1 DAY1");
     Serial.printf("READY EINK1 %d %d %u\n", EPD_WIDTH, EPD_HEIGHT,
