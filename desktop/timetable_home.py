@@ -236,6 +236,28 @@ def draw_metrics(page, status):
             draw.rectangle((max(left, marker - 1), 455, marker, 465), fill=0)
 
 
+def draw_batteries(page, batteries):
+    draw = ImageDraw.Draw(page)
+    for key, label, center in (("headset", "耳机", 373), ("mouse", "鼠标", 426)):
+        device = batteries.get(key)
+        if not device:
+            continue
+        level = device["percent"]
+        box = (center - 19, 16, center + 19, 54)
+        if level is None:
+            for angle in range(-90, 270, 30):
+                draw.arc(box, angle, angle + 16, fill=0, width=2)
+            value = "—"
+        else:
+            draw.ellipse(box, outline=0, width=1)
+            if level:
+                draw.arc(box, -90, -90 + round(360 * level / 100), fill=0, width=4)
+            value = f"~{level}" if device.get("last_known") else f"{level}%"
+        size = 12 if len(value) >= 4 else 15
+        text(page, center - round(font(SEMIBOLD, size).getlength(value) / 2), 35, value, size, SEMIBOLD)
+        text(page, center - 15, 65, label, 15)
+
+
 def render_home(status, now, data, size, dark_header, border, show_metrics, todos, avatar_path, agent_label,
                 *, offline_synced_at=None):
     with Image.open(BASE) as template:
@@ -253,9 +275,11 @@ def render_home(status, now, data, size, dark_header, border, show_metrics, todo
         text(page, 270, 47, weekday, 20)
         text(page, RIGHT, 44, "离线课表", 22, BOLD, right=True)
     else:
+        batteries = status.get("batteries") or {}
         text(page, LEFT, 44, now.strftime("%H:%M"), 60, NUMBERS)
         text(page, 220, 30, f"{now.month}月{now.day}日", 24, BOLD)
-        text(page, 220, 57, weekday, 17)
+        text(page, 220, 57, weekday, 17, width=131 if batteries else None)
+        draw_batteries(page, batteries)
     if offline_synced_at is None and avatar_path:
         with Image.open(avatar_path) as avatar:
             page.paste(avatar, (458, 16))

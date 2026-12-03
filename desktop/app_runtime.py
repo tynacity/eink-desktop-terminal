@@ -352,6 +352,7 @@ class FrameWorker(QThread):
         self.payload = payload
         self.codex_monitor = None
         self.load_samples = None
+        self.battery_samples = None
         self.todo_store = TodoStore()
         self.rendered_codex = None
         self.issue_code = None
@@ -432,6 +433,10 @@ class FrameWorker(QThread):
                                    else datetime.now(zone))
                     timetable = None
                     if settings.dashboard_style == "timetable":
+                        if self.battery_samples is not None:
+                            if not self.send and self.battery_samples.isRunning():
+                                self.battery_samples.wait(12000)
+                            status["batteries"] = self.battery_samples.latest or {}
                         if settings.show_metrics and self.load_samples:
                             if queue:
                                 cycle = self.load_samples.include_cycle(status)

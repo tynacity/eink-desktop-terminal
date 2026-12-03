@@ -32,6 +32,7 @@ from todo_editor import TodoEditor
 from einkctl import listen_for_controls, listen_for_pushes, listen_for_status, status_snapshot, worker_reply
 from image_processing import image_frame, load_image
 from minute_refresh import MinuteQueue
+from peripheral_battery import BatterySamples
 from windows_integration import WindowsEvents, login_startup_enabled, set_login_startup
 import main as backend
 from terminal_errors import code_for, describe, notice, tagged
@@ -173,6 +174,7 @@ class MainWindow(QMainWindow):
         self.refresh_state = RefreshState()
         self.codex_monitor = None
         self.load_samples = None
+        self.battery_samples = None
         self.minute_queue = None
         self.automatic = False
         self.worker = None
@@ -925,6 +927,8 @@ class MainWindow(QMainWindow):
                                  owns_transport=self.transport_lock is not None)
         self.check_ejected_port(result["port"])
         result.update(self.schedule_status())
+        if self.battery_samples is not None:
+            result["batteries"] = self.battery_samples.latest
         if self.removal:
             result.update(status=self.removal, safe_to_unplug=self.removal == "safe_to_unplug")
         if self.last_issue:
@@ -1483,6 +1487,10 @@ class MainWindow(QMainWindow):
         self.worker.todo_store = self.todo_store
         self.worker.codex_monitor = self.codex_monitor
         self.worker.load_samples = self.load_samples
+        if (self.battery_samples is not None and payload is None and offline_request is None
+                and self.worker.settings.content == "status" and self.worker.settings.dashboard_style == "timetable"):
+            self.battery_samples.sample_if_due()
+            self.worker.battery_samples = self.battery_samples
         self.worker.offline_request = offline_request
         if send and offline_request is None:
             if minute_queue:
@@ -1632,6 +1640,9 @@ class MainWindow(QMainWindow):
             self.minute_queue = MinuteQueue(wall)
         queue = self.minute_queue
         due = queue.due(wall) if queue else False
+        if (self.battery_samples is not None and self.automatic and not self.quitting and not self.removal
+                and self.settings.content == "status" and self.settings.dashboard_style == "timetable"):
+            self.battery_samples.sample_if_due()
         source_ready = (self.settings.content != "status" or self.codex_monitor is None
                         or self.codex_monitor.ready.is_set())
         if (self.load_samples and self.automatic and (minute or (remaining and self.worker is None)) and not self.quitting
@@ -1861,6 +1872,7 @@ def main():
     server.listen(name)
     window = MainWindow(start_enabled=not background, initial_preview=not background)
     window.load_samples = LoadSamples(window)
+    window.battery_samples = BatterySamples(window)
     monitor = CodexMonitor(window)
     window.codex_monitor = monitor
     monitor.changed.connect(window.show_codex)
@@ -1888,6 +1900,7 @@ def main():
         window.show()
     result = app.exec()
     window.load_samples.wait()
+    window.battery_samples.wait()
     monitor.closed.set()
     monitor.wait()
     app.removeNativeEventFilter(windows_events)
