@@ -12,7 +12,7 @@ import zlib
 from PIL import Image, ImageDraw
 
 from agenda.timetable import CAMPUS_TIME, database_path, read_store
-from shared_todos import TodoStore
+from shared_todos import TodoStore, screen_todos
 from timetable_home import BOLD, NUMBERS, REGULAR, font
 
 
@@ -59,7 +59,7 @@ def make_term(data_dir=None, interval=180):
     if not 180 <= interval <= 86400:
         raise ValueError("全刷间隔须为 180～86400 秒。")
     lessons = [item for item in table.lessons if not item.cancelled]
-    tasks = sorted(TodoStore(folder).list(), key=lambda item: item["done"])
+    tasks = screen_todos(TodoStore(folder).list())
     styles = [set(chars + "0123456789:/+ ?…") for chars in LABELS]
     strings, indexes, rows, todo_rows = bytearray(), {}, bytearray(), bytearray()
 

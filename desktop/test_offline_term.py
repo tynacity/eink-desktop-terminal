@@ -14,6 +14,42 @@ from offline_transfer import device_action, pending_sync
 
 
 class OfflineTermTests(unittest.TestCase):
+    def test_large_desktop_list_matches_pending_only_online_and_offline_frames(self):
+        from app_runtime import load_timetable
+        import main as backend
+
+        moment = datetime.fromisoformat("2026-12-01T08:00+08:00")
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source = folder / "term.json"
+            source.write_text(json.dumps({"version": 1, "term": {"name": "测试", "first_week": 1,
+                "last_week": 1, "start_date": "2026-11-30"}, "periods": [["09:00", "09:50"]],
+                "courses": [{"key": "a", "name": "早课", "room": "A", "weekday": 2, "first": 1, "last": 1}]}),
+                encoding="utf8")
+            import_file(database_path(folder), source)
+            store = TodoStore(folder)
+            for title in ("收好资料", "还书", "复习", "做实验", "画图", "检查", "交作业", "整理"):
+                store.apply("add", text=title)
+            store.apply("done", index=1)
+            store.apply("done", index=2)
+            record = load_timetable(moment, data_dir=folder)
+            expected = ["复习", "做实验", "画图", "检查", "交作业", "整理"]
+            self.assertEqual([r["text"] for r in record["todos"]], expected)
+            packet = make_term(folder)
+            self.assertEqual(summary(packet)["todos"], 6)
+            native = render_term(packet, moment)[0]
+            def online():
+                return backend.render_dashboard({}, moment, style="timetable", timetable=record,
+                                                todos=store.list()).tobytes()
+            frame = online()
+            store.apply("remove", index=1)
+            store.apply("remove", index=1)
+            self.assertEqual(native, render_term(make_term(folder), moment)[0])
+            self.assertEqual(frame, online())
+            store.apply("done", index=1)
+            self.assertNotEqual(native, render_term(make_term(folder), moment)[0])
+            self.assertNotEqual(frame, online())
+
     def test_link_checks_capability_and_device_status_does_not_reset_clock(self):
         with patch("main.serial_device") as serial, patch("main.handshake", return_value=True), \
              patch("main.require_transfers_enabled"), patch("main.query_day_state") as query, \

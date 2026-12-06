@@ -1,5 +1,6 @@
 """Native Windows control panel for the desktop e-paper terminal."""
 
+import argparse
 import base64
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -12,12 +13,12 @@ import time
 from uuid import uuid4
 import zlib
 
-from PySide6.QtCore import QEvent, Qt, QTimer, QLockFile, QUrl, QSize
+from PySide6.QtCore import QEvent, QLocale, Qt, QTimer, QLockFile, QUrl, QSize
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QImage, QPainter, QPalette, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
     QLayout, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSlider,
     QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
@@ -28,6 +29,8 @@ from codex_events import CodexMonitor
 from codex_hook import permission_observed_at
 from control_commands import edited_settings, settings_record, todo_reply
 from shared_todos import TodoStore
+from agenda.planner import AgendaPane
+from agenda.timetable import campus_now, database_path
 from todo_editor import TodoEditor
 from einkctl import listen_for_controls, listen_for_pushes, listen_for_status, status_snapshot, worker_reply
 from image_processing import image_frame, load_image
@@ -42,10 +45,10 @@ STYLE = """
 QWidget { color: #263b36; font-family: 'Microsoft YaHei UI'; font-size: 13px; }
 QMainWindow, #workspace, #settingsContent { background: #f3f5f2; }
 #sidebar { background: #162d28; }
-#brand { color: #f4f6ee; font-size: 23px; font-weight: 700; }
-#brandSub, #sideFooter { color: #99b6aa; font-size: 12px; }
+#brand { color: #f4f6ee; font-size: 20px; font-weight: 700; }
+#navigation::item:disabled { color: #9ab9a8; padding: 6px 4px 2px; }
 #navigation { background: transparent; border: none; color: #b9cdc3; outline: none; }
-#navigation::item { padding: 15px 14px; margin-bottom: 6px; border-radius: 8px; }
+#navigation::item { padding: 8px 12px; margin-bottom: 2px; border-radius: 8px; }
 #navigation::item:selected { background: #315147; color: white; }
 #navigation::item:hover { background: #254239; }
 #pageTitle { font-size: 27px; font-weight: 700; }
@@ -80,6 +83,16 @@ QScrollArea#updateControls QPushButton { padding: 5px 10px; }
 QScrollBar:vertical { width: 8px; background: transparent; }
 QScrollBar::handle:vertical { background: #ced8cd; min-height: 30px; border-radius: 4px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+#taskEntry { background: white; padding: 11px 15px; font-size: 15px; }
+#taskFilter { background: transparent; color: #53695e; border: none; padding: 7px 13px; }
+#taskFilter:checked { background: #dcebe1; color: #214c38; font-weight: 700; }
+#taskAction { padding: 4px 11px; }
+#tasks { background: white; border: none; outline: none; font-size: 15px; }
+#tasks::item { padding: 10px 7px; border-bottom: 1px solid #e9eee9; }
+#tasks::item:selected { background: #eaf2ed; color: #193f31; }
+#tasks::indicator { width: 19px; height: 19px; }
+#compactLink { background: #243e35; color: #e0ebe3; border: 1px solid #436052; }
+#compactLink:hover { background: #345344; }
 QMenu { background: white; border: 1px solid #d7dfd6; padding: 6px; }
 QMenu::item { padding: 9px 26px; }
 QMenu::item:selected { background: #e4eee1; }
@@ -214,7 +227,7 @@ class MainWindow(QMainWindow):
         self.image_preview_timer.setInterval(120)
         self.image_preview_timer.timeout.connect(self.render_image_preview)
         self.tray_hint_shown = False
-        self.setWindowTitle("墨水屏控制台")
+        self.setWindowTitle("桌面终端")
         self.setWindowIcon(application_icon())
         self.resize(1220, 850)
         self.setMinimumSize(860, 560)
@@ -247,51 +260,82 @@ class MainWindow(QMainWindow):
         root_layout.setSpacing(0)
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(188)
+        sidebar.setFixedWidth(164)
         side = QVBoxLayout(sidebar)
-        side.setContentsMargins(20, 32, 20, 24)
-        side.addWidget(label("墨水屏", "brand"))
-        side.addWidget(label("DESKTOP TERMINAL", "brandSub"))
-        side.addSpacing(36)
+        side.setContentsMargins(14, 23, 14, 16)
+        brand = QHBoxLayout()
+        mark = QLabel()
+        mark.setPixmap(self.windowIcon().pixmap(28, 28))
+        brand.addWidget(mark)
+        brand.addWidget(label("桌面终端", "brand"))
+        brand.addStretch()
+        side.addLayout(brand)
+        side.addSpacing(12)
         self.navigation = QListWidget()
         self.navigation.setObjectName("navigation")
-        self.navigation.addItems(["◫   总览", "▧   图片", "▤   状态页", "⚙   画面与更新", "≡   运行日志"])
-        self.navigation.setSpacing(2)
+        self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.nav_items = {}
+        for key, title in (("", "个人"), ("todos", "待办清单"), ("agenda", "课程与日程"),
+                           ("", "墨水屏"), ("device", "设备总览"), ("image", "自定义图片"),
+                           ("design", "状态页设计"), ("settings", "画面与更新"), ("logs", "运行日志")):
+            item = QListWidgetItem(title, self.navigation)
+            if key:
+                item.setData(Qt.ItemDataRole.UserRole, key)
+                self.nav_items[key] = item
+            else:
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+                font = item.font()
+                font.setPixelSize(12)
+                item.setFont(font)
+                item.setSizeHint(QSize(90, 34))
         side.addWidget(self.navigation, 1)
-        side.addWidget(label("5.83 英寸  /  黑白\n648 × 480\n\nUSB 连接 · 本地运行", "sideFooter"))
+        compact = button("今日小窗", lambda: self.open_page("compact"))
+        compact.setObjectName("compactLink")
+        side.addWidget(compact)
         root_layout.addWidget(sidebar)
         workspace = QWidget()
         workspace.setObjectName("workspace")
         body = QVBoxLayout(workspace)
-        body.setContentsMargins(28, 26, 28, 20)
+        body.setContentsMargins(24, 20, 24, 18)
         body.setSpacing(16)
-        header = QHBoxLayout()
-        heading = QVBoxLayout()
-        self.page_title = label("设备总览", "pageTitle")
-        self.page_subtitle = label("让桌面信息，安静地留在屏幕上。", "muted")
-        heading.addWidget(self.page_title)
-        heading.addWidget(self.page_subtitle)
-        header.addLayout(heading)
+        self.header = QWidget()
+        header = QHBoxLayout(self.header)
+        header.setContentsMargins(0, 0, 0, 0)
+        self.page_title = label("待办清单", "pageTitle")
+        header.addWidget(self.page_title)
         header.addStretch()
+        self.task_date = label("", "muted")
+        header.addWidget(self.task_date)
+        self.device_actions = QWidget()
+        actions = QHBoxLayout(self.device_actions)
+        actions.setContentsMargins(0, 0, 0, 0)
         self.badge = label("自动更新已暂停", "badge")
-        header.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        actions.addWidget(self.badge)
         self.eject_button = button("安全拔出", self.eject)
         self.resume_button = button("恢复连接", self.resume_connection)
-        header.addWidget(self.eject_button)
-        header.addWidget(self.resume_button)
-        body.addLayout(header)
+        actions.addWidget(self.eject_button)
+        actions.addWidget(self.resume_button)
+        header.addWidget(self.device_actions)
+        body.addWidget(self.header)
         self.pages = QStackedWidget()
         body.addWidget(self.pages, 1)
-        self.pages.addWidget(self.build_overview())
-        self.pages.addWidget(self.build_image_editor())
-        self.pages.addWidget(self.build_design())
-        self.pages.addWidget(self.build_settings())
-        self.pages.addWidget(self.build_logs())
+        self.todo_editor = TodoEditor(self.todo_store)
+        self.agenda = AgendaPane(self.todo_store.path.with_name("timetable.sqlite3"))
+        self.agenda.compactChanged.connect(self.switch_compact)
+        self.page_widgets = {"todos": self.todo_editor, "agenda": self.agenda,
+                             "device": self.build_overview(), "image": self.build_image_editor(),
+                             "design": self.build_design(), "settings": self.build_settings(), "logs": self.build_logs()}
+        for page in self.page_widgets.values():
+            self.pages.addWidget(page)
         self.notice = label("生成预览只更新电脑窗口。点击「刷新屏幕」才会传图。", "notice", True)
         body.addWidget(self.notice)
         root_layout.addWidget(workspace, 1)
         self.navigation.currentRowChanged.connect(self.change_page)
-        self.navigation.setCurrentRow(0)
+        self.open_page("todos")
+        quick_add = QAction("记待办", self)
+        quick_add.setShortcut("Ctrl+N")
+        quick_add.triggered.connect(self.focus_task_entry)
+        self.addAction(quick_add)
 
     def build_overview(self):
         page = QWidget()
@@ -519,9 +563,7 @@ class MainWindow(QMainWindow):
         self.metrics_check = QCheckBox("显示 CPU / GPU / 内存")
         for control in (self.font_size_input, self.dark_header_check, self.border_check, self.metrics_check):
             options.addWidget(control)
-        options.addWidget(label("待办 · 最多 6 条\n勾选完成，双击修改。", "caption", True))
-        self.todo_editor = TodoEditor(self.todo_store)
-        options.addWidget(self.todo_editor)
+        options.addWidget(button("打开待办清单", lambda: self.open_page("todos")))
         options.addWidget(label("首页显示当前课程或日程、接下来的安排和待办。", "caption", True))
         options.addStretch()
         scroll = QScrollArea()
@@ -584,7 +626,7 @@ class MainWindow(QMainWindow):
         self.content_label = label("")
         form.addRow("当前模式", self.content_label)
         inner.addLayout(form)
-        inner.addWidget(label("标题、版式和待办在「状态页」编辑；自定义图片在「图片」导入、预览和上传。", "caption", True))
+        inner.addWidget(label("在「状态页设计」调整版式和文字，在「自定义图片」导入图片。", "caption", True))
         layout.addWidget(content_card)
         device_card, inner = card("连接与更新")
         form = QFormLayout()
@@ -662,7 +704,7 @@ class MainWindow(QMainWindow):
         try:
             frame, _ = render_term(make_term(interval=self.settings.interval),
                                    datetime.now(timezone(timedelta(hours=8))))
-            self.navigation.setCurrentRow(0)
+            self.open_page("device")
             self.show_preview(frame, None)
             self.preview_tag.setText("离线首页预览")
         except (OSError, ValueError) as error:
@@ -692,9 +734,11 @@ class MainWindow(QMainWindow):
 
     def build_tray(self):
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
-        self.tray.setToolTip("墨水屏控制台 · 自动更新已暂停")
+        self.tray.setToolTip("桌面终端 · 自动更新已暂停")
         menu = QMenu(self)
-        menu.addAction("打开控制台", self.show_window)
+        menu.addAction("打开桌面终端", self.show_window)
+        menu.addAction("记待办", self.focus_task_entry)
+        menu.addAction("今日小窗", lambda: self.activate_page("compact"))
         self.tray_toggle = menu.addAction("开始自动更新", self.toggle_updates)
         menu.addSeparator()
         menu.addAction("退出程序", self.quit_app)
@@ -707,15 +751,53 @@ class MainWindow(QMainWindow):
         quit_action.triggered.connect(self.quit_app)
         self.addAction(quit_action)
 
+    def open_page(self, key):
+        if key == "compact":
+            self.agenda.set_compact(True)
+            return
+        if not self.agenda.compact_view.isHidden():
+            self.agenda.set_compact(False)
+        self.navigation.setCurrentItem(self.nav_items[key])
+        if key == "todos":
+            self.todo_editor.input.setFocus()
+
     def change_page(self, index):
-        self.pages.setCurrentIndex(index)
-        titles = (("设备总览", "让桌面信息，安静地留在屏幕上。"),
-                  ("自定义图片", "先看清黑白效果，再上传到墨水屏。"),
-                  ("状态页设计", "调整版式、文字与待办，先预览再应用。"),
-                  ("画面与更新", "选择屏幕内容，设置连接和刷新节奏。"),
-                  ("运行日志", "查看每次连接与刷新的真实结果。"))
-        self.page_title.setText(titles[index][0])
-        self.page_subtitle.setText(titles[index][1])
+        item = self.navigation.item(index)
+        key = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if key not in self.page_widgets:
+            return
+        self.pages.setCurrentWidget(self.page_widgets[key])
+        self.page_title.setText(item.text())
+        self.setWindowTitle(f"{item.text()} · 桌面终端")
+        self.header.setVisible(key != "agenda")
+        self.task_date.setVisible(key == "todos")
+        controls = key not in ("todos", "agenda")
+        self.device_actions.setVisible(controls)
+        self.notice.setVisible(controls)
+
+    def switch_compact(self, enabled):
+        # Hand the same top-level window to the compact view, keeping the controller alive.
+        if enabled:
+            self.full_workspace = self.takeCentralWidget()
+            self.full_workspace.hide()
+            self.setCentralWidget(self.agenda)
+            self.agenda.show()
+        else:
+            self.takeCentralWidget()
+            self.setCentralWidget(self.full_workspace)
+            self.pages.addWidget(self.agenda)
+            self.full_workspace.show()
+            self.navigation.setCurrentItem(self.nav_items["agenda"])
+            self.pages.setCurrentWidget(self.agenda)
+            self.agenda.show()
+
+    def activate_page(self, key):
+        if key != "show":
+            self.open_page(key)
+        self.show_window()
+
+    def focus_task_entry(self):
+        self.activate_page("todos")
 
     def fill_settings(self):
         settings = self.settings
@@ -1801,6 +1883,7 @@ class MainWindow(QMainWindow):
         self.resume_button.setVisible(bool(self.removal))
         self.resume_button.setEnabled(not self.system_pauses and not self.quitting and self.removal != "ejecting")
         self.badge.setText(text)
+        self.task_date.setText(QLocale(QLocale.Language.Chinese).toString(campus_now().date(), "M 月 d 日  dddd"))
         self.tray.setToolTip(f"墨水屏控制台 · {text}")
 
     def stop_external(self):
@@ -1857,7 +1940,10 @@ class MainWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(DATA_DIR)))
 
     def show_window(self):
-        self.showNormal()
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
         self.raise_()
         self.activateWindow()
 
@@ -1914,7 +2000,16 @@ class MainWindow(QMainWindow):
 
 
 def main():
-    app = QApplication(sys.argv)
+    parser = argparse.ArgumentParser(description="桌面终端")
+    parser.add_argument("--page", choices=("todos", "agenda", "device", "image", "design", "settings", "logs"))
+    parser.add_argument("--compact", action="store_true")
+    parser.add_argument("--background", action="store_true")
+    parser.add_argument("--login", action="store_true")
+    parser.add_argument("--data-dir", help="打开指定目录中的个人课表与待办")
+    args = parser.parse_args()
+    target = "compact" if args.compact else args.page or "todos"
+    app = QApplication(sys.argv[:1])
+    QLocale.setDefault(QLocale(QLocale.Language.Chinese, QLocale.Country.China))
     app.setStyle("Fusion")
     palette = QPalette()
     for role, color in ((QPalette.ColorRole.Window, "#f3f5f2"),
@@ -1929,10 +2024,20 @@ def main():
     app.setPalette(palette)
     app.setFont(QFont("Microsoft YaHei UI", 10))
     app.setStyleSheet(STYLE)
+    if args.data_dir and database_path(args.data_dir).parent != TodoStore().path.parent:
+        # A separately opened timetable directory has no ownership of the USB device.
+        window = AgendaPane(database_path(args.data_dir), standalone=True)
+        window.setWindowIcon(application_icon())
+        if target == "compact":
+            window.set_compact(True)
+        elif target == "todos":
+            window.view("todos")
+        window.show()
+        return app.exec()
     app.setQuitOnLastWindowClosed(False)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     name = "EInkTerminal-" + hashlib.sha256(str(DATA_DIR.resolve()).lower().encode()).hexdigest()[:16]
-    background = "--background" in sys.argv
+    background = args.background
     instance_lock = QLockFile(str(DATA_DIR / "control-panel.lock"))
     if not instance_lock.tryLock(0):
         if background:
@@ -1940,15 +2045,16 @@ def main():
         socket = QLocalSocket()
         socket.connectToServer(name)
         if socket.waitForConnected(1000):
-            socket.write(b"show")
+            socket.write((target + "\n").encode("ascii"))
             socket.waitForBytesWritten(1000)
         else:
-            QMessageBox.information(None, "墨水屏控制台", "控制台已经启动，请从系统托盘打开。")
+            QMessageBox.information(None, "桌面终端", "桌面终端已经启动，可从系统托盘打开。")
         return 0
     server = QLocalServer()
     QLocalServer.removeServer(name)
     server.listen(name)
     window = MainWindow(start_enabled=not background, initial_preview=not background)
+    window.open_page(target)
     window.load_samples = LoadSamples(window)
     window.battery_samples = BatterySamples(window)
     monitor = CodexMonitor(window)
@@ -1965,14 +2071,25 @@ def main():
     app.installNativeEventFilter(windows_events)
 
     def activate_existing():
-        socket = server.nextPendingConnection()
-        window.show_window()
-        if socket:
-            socket.disconnectFromServer()
-            socket.deleteLater()
+        while server.hasPendingConnections():
+            socket = server.nextPendingConnection()
+
+            def read_page(peer=socket):
+                if peer.canReadLine():
+                    request = bytes(peer.readLine()).strip().decode("ascii", errors="replace")
+                elif bytes(peer.peek(4)) == b"show":  # Previous releases sent four bytes.
+                    request = "show"
+                else:
+                    return
+                window.activate_page(request if request in (*window.nav_items, "compact") else "show")
+                peer.disconnectFromServer()
+
+            socket.readyRead.connect(read_page)
+            socket.disconnected.connect(socket.deleteLater)
+            read_page()
 
     server.newConnection.connect(activate_existing)
-    if background or ("--login" in sys.argv and window.settings.close_to_tray and QSystemTrayIcon.isSystemTrayAvailable()):
+    if background or (args.login and window.settings.close_to_tray and QSystemTrayIcon.isSystemTrayAvailable()):
         window.hide()
     else:
         window.show()

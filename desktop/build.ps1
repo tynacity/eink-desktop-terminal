@@ -26,9 +26,16 @@ if (Test-Path -LiteralPath $parallelGui) {
     Copy-Item -LiteralPath (Join-Path $distDir 'EInkTerminal.exe') -Destination $parallelGui -Force
 }
 $shortcutShell = New-Object -ComObject WScript.Shell
-$shortcut = $shortcutShell.CreateShortcut((Join-Path $projectDir '墨水屏控制台.lnk'))
-$shortcut.TargetPath = Join-Path $PSScriptRoot 'EInkTerminal.exe'
-$shortcut.WorkingDirectory = $projectDir
-$shortcut.IconLocation = $shortcut.TargetPath
-$shortcut.Description = '墨水屏画面与后台更新控制台'
-$shortcut.Save()
+foreach ($entry in '桌面终端', '墨水屏控制台', '今日小窗') {
+    $shortcut = $shortcutShell.CreateShortcut((Join-Path $projectDir ($entry + '.lnk')))
+    $shortcut.TargetPath = Join-Path $PSScriptRoot 'EInkTerminal.exe'
+    $shortcut.WorkingDirectory = $projectDir
+    $shortcut.IconLocation = $shortcut.TargetPath
+    $shortcut.Arguments = switch ($entry) {
+        '墨水屏控制台' { '--page device' }
+        '今日小窗' { '--compact' }
+        default { '--page todos' }
+    }
+    $shortcut.Description = $entry
+    $shortcut.Save()
+}

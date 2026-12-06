@@ -12,7 +12,6 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
-import sys
 import time
 import threading
 import zlib
@@ -24,7 +23,9 @@ import main as backend
 from control_commands import OPTIONS
 from offline_transfer import device_action, pending_sync
 from shared_todos import TodoStore
-from terminal_errors import CATALOG, code_for, notice, tagged
+from agenda.personal import screen_snapshot
+from agenda.timetable import database_path
+from terminal_errors import code_for, notice, tagged
 
 DATA_DIR = backend.OUTPUT.parent
 SETTINGS_FILE = DATA_DIR / "settings.json"
@@ -116,8 +117,8 @@ class Settings:
             raise ValueError("状态页版式无效。")
         if type(self.dashboard_font_size) is not int or not 18 <= self.dashboard_font_size <= 28:
             raise ValueError("正文字号应在 18～28 之间。")
-        if not isinstance(self.todos, list) or len(self.todos) > 6:
-            raise ValueError("最多保存 6 条待办。")
+        if not isinstance(self.todos, list):
+            raise ValueError("待办应为列表。")
         for todo in self.todos:
             if (not isinstance(todo, dict) or not isinstance(todo.get("text"), str)
                     or not 1 <= len(todo["text"].strip()) <= 100 or type(todo.get("done")) is not bool):
@@ -209,30 +210,9 @@ class LogStream(io.TextIOBase):
 
 
 def load_timetable(captured_at, *, data_dir=None):
-    folder = backend.APP_DIR.parent / "agenda"
-    command = ([str(folder / "agendactl.exe")] if getattr(sys, "frozen", False) else
-               [sys.executable, str(folder / "agendactl.py")])
-    if data_dir is not None:
-        command.extend(["--data-dir", str(data_dir)])
-    result = subprocess.run([*command, "screen", "--at", captured_at.isoformat(timespec="seconds")],
-                            capture_output=True, encoding="utf-8", timeout=12,
-                            creationflags=subprocess.CREATE_NO_WINDOW)
-    if result.returncode:
-        detail = result.stderr.strip()
-        try:
-            report = json.loads(detail)
-        except ValueError:
-            report = None
-        if isinstance(report, dict) and isinstance(report.get("code"), str) and report["code"] in CATALOG:
-            raise tagged(ValueError(report.get("message") or report.get("error")), report["code"])
-        raise tagged(ValueError(detail[:500] or f"课表 CLI 退出码 {result.returncode}"), "AGENDA-003")
-    record = json.loads(result.stdout)
-    if not isinstance(record, dict) or record.get("state") not in (
-            "not_configured", "unrecorded", "in_class", "break", "free", "ended"):
-        raise ValueError("课表 CLI 返回的状态无效")
-    if record["state"] == "ended" and not record.get("end_date"):
-        raise ValueError("课表缺少结课日期")
-    return record
+    folder = data_dir if data_dir is not None else backend.APP_DIR.parent / "agenda" / "data"
+    return screen_snapshot(database_path(folder), captured_at)
+
 
 
 class EjectWorker(QThread):
@@ -456,12 +436,8 @@ class FrameWorker(QThread):
                                 self.load_samples.include_in(status, settings.interval)
                         try:
                             timetable = load_timetable(captured_at)
-                        except subprocess.TimeoutExpired as error:
-                            self.fail("waiting", "AGENDA-001", error)
-                            return
-                        except (OSError, ValueError, subprocess.SubprocessError) as error:
-                            code = ("AGENDA-002" if isinstance(error, FileNotFoundError)
-                                    else code_for(error, "AGENDA-003"))
+                        except (OSError, ValueError, sqlite3.Error) as error:
+                            code = code_for(error, "AGENDA-003")
                             if code != "STORE-003":
                                 self.retry_delay = settings.interval
                             self.fail("waiting", code, error)

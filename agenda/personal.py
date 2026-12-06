@@ -4,7 +4,8 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime
 
-from timetable import CAMPUS_TIME, WEEKDAYS
+from agenda.timetable import CAMPUS_TIME, WEEKDAYS, read_store, screen_record
+from shared_todos import TodoStore, screen_todos
 from terminal_errors import tagged
 
 
@@ -162,3 +163,10 @@ def personal_summary(course_status, events, moment, *, include_agenda=False):
                     label = "今天截止" if item["start"][:10] == stamp[:10] else "截止时间"
             result[key] = {**item, "label": label, "date_text": day, "time_text": clock}
     return result
+
+
+def screen_snapshot(path, moment):
+    summary = screen_record(read_store(path), moment)
+    events = read_events(path.with_name("events.sqlite3"))
+    return {**summary, **personal_summary(summary, events, moment, include_agenda=True),
+            "todos": screen_todos(TodoStore(path.parent).list())}

@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
-from app import AgendaWindow, application
+from agenda.planner import AgendaPane
 from personal import write_event
 from test_timetable import sample
 from timetable import change_lesson, import_file
@@ -19,7 +19,7 @@ from timetable import change_lesson, import_file
 class CompactWindowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.qt = QApplication.instance() or application()
+        cls.qt = QApplication.instance() or QApplication([])
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -28,10 +28,10 @@ class CompactWindowTests(unittest.TestCase):
         source = self.path.with_suffix(".json")
         source.write_text(json.dumps(sample()), encoding="utf-8")
         import_file(self.path, source)
-        clock = patch("app.campus_now", return_value=datetime.fromisoformat("2026-12-01T09:49+08:00"))
+        clock = patch("agenda.planner.campus_now", return_value=datetime.fromisoformat("2026-12-01T09:49+08:00"))
         self.clock = clock.start()
         self.addCleanup(clock.stop)
-        self.window = AgendaWindow(self.path)
+        self.window = AgendaPane(self.path, standalone=True)
         self.addCleanup(self.window.close)
         self.window.set_compact(True)
         self.window.show()

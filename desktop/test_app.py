@@ -1,10 +1,10 @@
 """Exercise real Qt worker completion and desktop scheduling without hardware."""
 
 from contextlib import ExitStack
-import importlib.util
 import os
 from pathlib import Path
 import json
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -218,6 +218,7 @@ class DesktopControlTests(unittest.TestCase):
     def test_overview_controls_stay_legible_when_window_shrinks(self):
         w = self.window
         w.setStyleSheet(app.STYLE)
+        w.open_page("device")
         w.show()
         w.confirmed_label.setText("2026-01-02 08:30:00\n耗时 2.50 秒 · 本次已更新 3 次")
         for width, height in ((1220, 850), (860, 560)):
@@ -242,14 +243,15 @@ class DesktopControlTests(unittest.TestCase):
         pos = export.mapTo(w.control_scroll.viewport(), export.rect().bottomRight())
         self.assertTrue(w.control_scroll.viewport().rect().contains(pos))
 
-    def test_timetable_timeout_keeps_confirmed_frame_until_automatic_retry(self):
+    def test_busy_timetable_keeps_confirmed_frame_until_automatic_retry(self):
         self.window.settings.dashboard_style = "timetable"
         lesson = {"date": "2026-11-30", "course": "版画入门", "room": "纸艺室",
                   "start": "09:15", "end": "11:00"}
         first = {"state": "free", "next": lesson}
         updated = {"state": "free", "next": {**lesson, "room": "陶艺室"}}
-        with patch("app_runtime.load_timetable", side_effect=[
-                first, subprocess.TimeoutExpired("agendactl", 12), updated]):
+        busy = sqlite3.OperationalError("database is locked")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        with patch("app_runtime.load_timetable", side_effect=[first, busy, updated]):
             self.window.start_updates()
             self.pump_until(lambda: self.window.worker is None)
             previous = backend.OUTPUT.read_bytes()
@@ -262,8 +264,8 @@ class DesktopControlTests(unittest.TestCase):
             self.assertEqual(backend.OUTPUT.read_bytes(), previous)
             self.assertEqual(self.state.last_crc32, confirmed_crc)
             self.assertEqual(self.state.remaining(), 0)
-            self.assertIn("超时", self.window.notice.text())
-            self.assertEqual(self.window.cli_status()["last_issue"]["code"], "AGENDA-001")
+            self.assertIn("占用", self.window.notice.text())
+            self.assertEqual(self.window.cli_status()["last_issue"]["code"], "STORE-003")
             self.assertTrue(self.window.automatic)
             self.window.tick()
             self.assertIsNone(self.window.worker)
@@ -408,20 +410,58 @@ class DesktopControlTests(unittest.TestCase):
         self.assertEqual(self.window.title_input.text(), "尚未保存")
         self.sender.assert_not_called()
 
+    def test_quick_capture_complete_reopen_and_return_from_compact(self):
+        w = self.window
+        w.show()
+        editor = w.todo_editor
+        self.assertIs(w.pages.currentWidget(), editor)
+        w.activateWindow()
+        self.pump_until(w.isActiveWindow)
+        self.assertTrue(editor.input.hasFocus())
+        w.open_page("device")
+        QTest.keyClick(w, Qt.Key.Key_N, Qt.KeyboardModifier.ControlModifier)
+        self.assertIs(w.pages.currentWidget(), editor)
+        for title in ("第一件", "第二件"):
+            editor.input.setText(title)
+            QTest.keyClick(editor.input, Qt.Key.Key_Return)
+            self.assertTrue(editor.input.hasFocus())
+        editor.list.setCurrentRow(0)
+        editor.list.setFocus()
+        QTest.keyClick(editor.list, Qt.Key.Key_Space)
+        self.pump_until(lambda: editor.list.count() == 1)
+        self.assertEqual(editor.list.item(0).text(), "第二件")
+        editor.filters["done"].click()
+        self.assertEqual(editor.list.item(0).text(), "第一件")
+        editor.list.setCurrentRow(0)
+        QTest.keyClick(editor.list, Qt.Key.Key_Space)
+        self.pump_until(lambda: editor.list.count() == 0)
+        editor.filters["pending"].click()
+        item = editor.list.item(0)
+        editor.list.setCurrentItem(item)
+        editor.rename.click()
+        line = editor.list.findChild(app.QLineEdit)
+        line.setText("改过的第一件")
+        QTest.keyClick(line, Qt.Key.Key_Return)
+        self.pump_until(lambda: w.todo_store.list()[0]["text"] == "改过的第一件")
+        w.open_page("agenda")
+        w.open_page("compact")
+        self.assertIs(w.centralWidget(), w.agenda)
+        self.assertLess(w.width(), 500)
+        w.agenda.set_compact(False)
+        self.assertIs(w.pages.currentWidget(), w.agenda)
+        self.assertGreaterEqual(w.width(), 860)
+        w.open_page("todos")
+        self.assertEqual([r["text"] for r in editor.rows], ["改过的第一件", "第二件"])
+        self.sender.assert_not_called()
+
     def test_shared_editors_and_latest_tasks_after_cooldown(self):
         panel = self.window.todo_editor
-        agenda_dir = Path(__file__).resolve().parents[1] / "agenda"
-        with patch.object(sys, "path", [str(agenda_dir), *sys.path]):
-            spec = importlib.util.spec_from_file_location("agenda_window", agenda_dir / "app.py")
-            agenda_app = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(agenda_app)
-        window = agenda_app.AgendaWindow(self.window.todo_store.path.with_name("timetable.sqlite3"))
-        self.addCleanup(window.close)
-        window.show()
-        window.todos_button.click()
-        peer = window.todo_editor
+        peer = app.TodoEditor(app.TodoStore(self.window.todo_store.path.parent))
+        self.addCleanup(peer.close)
+        peer.show()
         self.window.show()
-        self.window.navigation.setCurrentRow(2)
+        panel.set_filter("all")
+        peer.set_filter("all")
         self.window.settings.dashboard_style = "cards"
         self.state.hold(180)
         self.window.start_updates()
@@ -492,7 +532,7 @@ class DesktopControlTests(unittest.TestCase):
             self.assertNotEqual(self.sender.call_args.args[1], self.window.image_payload)
             self.assertEqual((view["timetable"]["state"], view["timetable"]["current"]["course"]),
                              ("in_class", "模型制作"))
-            self.assertEqual([(r["text"], r["done"]) for r in view["todos"]], [("带材料", True), ("整理笔记", False)])
+            self.assertEqual([(r["text"], r["done"]) for r in view["todos"]], [("整理笔记", False), ("带材料", True)])
 
     def test_minute_home_coalesces_edits_and_recovers_a_lost_receipt(self):
         clock = self.stack.enter_context(patch("app.time.time", return_value=1800000017))

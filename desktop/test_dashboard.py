@@ -81,6 +81,8 @@ class DashboardTests(unittest.TestCase):
         settings = Settings(dashboard_style="cards", todos=[{"text": "检查图片", "done": True}])
         settings.validate()
         settings.todos *= 7
+        settings.validate()
+        settings.todos.append({"text": "   ", "done": True})
         with self.assertRaises(ValueError):
             settings.validate()
 

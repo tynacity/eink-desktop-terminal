@@ -4,6 +4,8 @@ from datetime import date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 
+from shared_todos import screen_todos
+
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from minute_refresh import BATTERY_AREA
@@ -194,15 +196,15 @@ def draw_agenda(page, rows, now, wide, size):
 
 
 def draw_todos(page, todos, size):
+    todos = screen_todos(todos)
     draw = ImageDraw.Draw(page)
     if not todos:
         draw.rectangle((354, 237, RIGHT, 408), fill=1)
         text(page, RIGHT, 253, "待办  0", 18, right=True)
         return
     text(page, RIGHT, 253, f"{sum(t['done'] for t in todos)}/{len(todos)}", 18, SEMIBOLD, right=True)
-    ordered = sorted(todos, key=lambda t: t["done"])
-    remaining = sum(not t["done"] for t in ordered[3:])
-    for i, item in enumerate(ordered[:3]):
+    remaining = sum(not t["done"] for t in todos[3:])
+    for i, item in enumerate(todos[:3]):
         y = 287 + 43 * i
         done = item["done"]
         draw.rectangle((384, y - 8, 400, y + 8), fill=0 if done else 1, outline=0, width=2)

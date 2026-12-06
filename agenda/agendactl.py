@@ -2,8 +2,12 @@ import json
 import sys
 from datetime import datetime, timedelta
 
-from personal import events_on, personal_summary, read_events, write_event
-from timetable import (WEEKDAYS, campus_now, change_lesson, database_path, day_record,
+from pathlib import Path
+
+if not getattr(sys, "frozen", False):
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
+from agenda.personal import events_on, personal_summary, read_events, screen_snapshot, write_event
+from agenda.timetable import (WEEKDAYS, campus_now, change_lesson, database_path, day_record,
                        import_file, parse_date, read_store, screen_record)
 from shared_todos import TodoStore, add_todo_commands
 from terminal_errors import JsonParser, catalog_result, code_for, describe, tagged
@@ -87,6 +91,9 @@ def run():
             if getattr(exc, "code", None):
                 raise
             raise tagged(ValueError(str(exc)), "AGENDA-008") from exc
+    if args.command == "screen":
+        moment = datetime.fromisoformat(args.at) if args.at else campus_now()
+        return screen_snapshot(path, moment)
     if args.command == "import":
         table = import_file(path, args.file, args.replace)
     elif args.command in ("move", "cancel", "reset"):
@@ -114,12 +121,10 @@ def run():
                 "courses": len(table.document["courses"]), "occurrences": len(table.lessons),
                 "periods": table.periods}
     events = read_events(event_path)
-    if args.command in ("now", "screen"):
+    if args.command == "now":
         moment = datetime.fromisoformat(args.at) if args.at else campus_now()
-        summary = screen_record(table, moment) if args.command == "screen" or not table else table.status(moment)
-        if args.command == "screen":
-            summary["todos"] = TodoStore(path.parent).list()
-        return {**summary, **personal_summary(summary, events, moment, include_agenda=args.command == "screen")}
+        summary = table.status(moment) if table else screen_record(table, moment)
+        return {**summary, **personal_summary(summary, events, moment)}
 
     def daily(day):
         record = day_record(table, day) if table else {"date": day.isoformat(), "weekday": WEEKDAYS[day.weekday()],

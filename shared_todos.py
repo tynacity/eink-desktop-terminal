@@ -9,6 +9,11 @@ import sys
 from terminal_errors import tagged
 
 
+def screen_todos(rows):
+    """The installed screen firmware accepts six entries, in display order."""
+    return sorted(rows, key=lambda row: row["done"])[:6]
+
+
 class TodoStore:
     def __init__(self, directory=None):
         root = (Path(sys.executable).resolve().parent.parent if getattr(sys, "frozen", False)
@@ -35,7 +40,7 @@ class TodoStore:
             raise tagged(ValueError("原控制台设置暂时无法读取。"), "INPUT-003") from exc
         try:
             rows = settings.get("todos", [])
-            if not isinstance(rows, list) or len(rows) > 6:
+            if not isinstance(rows, list):
                 raise ValueError()
             result = []
             for row in rows:
@@ -58,7 +63,7 @@ class TodoStore:
     def _rows(db):
         rows = []
         for uid, text, done in db.execute("SELECT id,text,done FROM todos ORDER BY id"):
-            if not isinstance(text, str) or not 1 <= len(text.strip()) <= 100 or done not in (0, 1) or len(rows) >= 6:
+            if not isinstance(text, str) or not 1 <= len(text.strip()) <= 100 or done not in (0, 1):
                 raise tagged(ValueError("待办数据有误。"), "STORE-004")
             rows.append({"id": uid, "text": text, "done": bool(done)})
         return rows
@@ -86,12 +91,10 @@ class TodoStore:
                               text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0 CHECK(done IN (0,1)))""")
                 db.executemany("INSERT INTO todos(text,done) VALUES (?,?)", old)
             if operation == "add":
-                if db.execute("SELECT count(*) FROM todos").fetchone()[0] >= 6:
-                    raise ValueError("最多保留 6 条待办，请先删除不再需要的条目。")
                 db.execute("INSERT INTO todos(text) VALUES (?)", (self._text(text),))
             elif operation != "list":
                 if index is not None:
-                    if type(index) is not int or not 1 <= index <= 6:
+                    if type(index) is not int or index < 1 or index > 2**63 - 1:
                         raise ValueError("待办序号超出范围。")
                     row = db.execute("SELECT id FROM todos ORDER BY id LIMIT 1 OFFSET ?", (index - 1,)).fetchone()
                     uid = row[0] if row else None

@@ -24,15 +24,17 @@ $python = ".\desktop\.venv\Scripts\python.exe"
 
 示例使用虚构的「星桥工坊」课表。上面的查询会返回正在陶艺室上的「陶土塑形」，下一节是周一的「版画入门」。要在今天的页面试用，可复制示例 JSON，将 `term.start_date` 改为本周一，再从终端的「导入课表」选择自己的文件。日期按北京时间计算。
 
-- 打开课表和个人日程窗口，运行 `& $python agenda/app.py`。
-- 运行 `& $python agenda/app.py --compact` 可直接打开「今日小窗」，查看当前和下一项安排、时间及地点。同一门连排课从开始到结束都显示「正在上课」。也可在周课表和小窗间切换，按需勾选「置顶」。
-- 打开墨水屏控制台，运行 `& $python desktop/app.py`，在页面样式中选择「课表总览 · 桌面终端」。
+- 运行 `& $python desktop/app.py` 打开桌面终端。首页是「待办清单」，输入后回车可连续记录。按 Ctrl+N 可从其他桌面页面回到输入框。
+- 从左侧进入「课程与日程」或「设备总览」。也可以用 `--page agenda`、`--page device` 直接打开。旧入口 `agenda/app.py` 仍会打开课表。
+- 运行 `& $python desktop/app.py --compact` 打开「今日小窗」，查看当前和下一项安排、时间及地点，可以置顶。点「周课表」回到完整窗口。
 - 只想生成预览，可运行 `& $python desktop/einkctl.py preview --dashboard --dashboard-style timetable --output desktop/output/preview-example.png`。
 - 连接设备后，用 `& $python desktop/einkctl.py status` 查看串口和冷却状态。用 `& $python desktop/einkctl.py --help` 查看传图、自动更新等命令。
 - 图片排队时，用 `einkctl restore` 或点击「返回电脑状态页」可以撤下图片。已经开始传图时会先传完，冷却后再读最新课表、待办和 Codex 状态。
 - 拔线前，点击「安全拔出」或运行 `& $python desktop/einkctl.py eject`。看到「可以拔出」或 `safe_to_unplug: true` 后即可拔线。尚未确认时可点「重新检查」。重新接入后，点击「恢复连接」或运行 `& $python desktop/einkctl.py resume`。程序会恢复之前的更新方式，继续遵守刷新间隔。暂停期间仍可编辑和预览。
 
-个人终端约每 2 秒重读本地课表和个人日程。墨水屏控制台通过配套 CLI 读取默认数据目录，在自动更新的刷新间隔结束后显示最新安排。个人终端用 `--data-dir` 打开的其他课表单独使用。在个人终端的「待办」或控制台的「状态页」都能添加、改名、勾选和删除待办，另一边打开的列表约 1.5 秒内更新。两边共用最多 6 条待办，每条最多 100 字。旧控制台的待办及完成状态会自动迁入。首页用大时钟显示时间，下方「接下来」合并课程、日程和截止事项。右栏最多显示三项待办，优先显示未完成项。计数 `1/6` 表示已完成一项，`+2` 表示另有两项未完成待办。清单为空时，日程铺满整行。
+待办、课表和设备操作共用一个桌面窗口。勾选待办会移到「已完成」，取消勾选即可还原。双击可以改名。桌面可保留超过六条待办，每条最多 100 字。原有待办和完成状态会沿用。桌面和 CLI 直接读取同一份本地数据，用 `--data-dir` 单独打开的课表使用指定目录。
+
+墨水屏按录入先后优先选未完成项，还有空位才补已完成项，合计最多六条。首页右栏列出前三项，完成计数针对入选的清单。清单为空时，日程铺满整行。联机刷新和离线课表使用相同的待办顺序。
 
 V2 首页可以按自然分钟更新。安装支持分钟局刷的接收固件，在控制台选择「首页每分钟更新」，或运行以下两条命令。
 
@@ -150,6 +152,6 @@ pio run -d firmware
 
 ## 源码和许可
 
-`agenda/` 包含课表窗口和命令行，`desktop/` 包含控制台、画面渲染、Codex 状态读取和串口传输。课表数据库和运行记录分别存放在 `agenda/data/` 和 `desktop/output/`，Git 会忽略这两个目录。
+`agenda/` 包含课表页面、日程和课表 CLI。`desktop/` 包含统一桌面窗口、画面渲染、Codex 状态和串口传输。课表数据库和运行记录分别存放在 `agenda/data/` 和 `desktop/output/`，Git 会忽略这两个目录。
 
 本仓库的自有源码、示例和图标采用 [MIT 许可证](LICENSE)。图标可用 `& $python tools/draw_icons.py` 重新生成。佳显驱动由使用者从厂家单独获取。Python 依赖由各自许可证覆盖；分发含 PySide6 的 Windows 二进制包时，请参阅 [Qt 的 LGPL 分发说明](https://www.qt.io/development/open-source-lgpl-obligations)。

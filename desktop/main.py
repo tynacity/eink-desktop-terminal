@@ -22,6 +22,7 @@ if not getattr(sys, "frozen", False):
     sys.path.append(str(Path(__file__).resolve().parents[1]))
 from terminal_errors import code_for, notice, tagged
 from timetable_home import render_home
+from shared_todos import screen_todos
 
 WIDTH, HEIGHT = 648, 480
 FRAME_BYTES = WIDTH * HEIGHT // 8
@@ -122,6 +123,7 @@ def render_dashboard(status, captured_at, interval=None, title="桌面墨水屏�
         return render_timetable(status, captured_at, timetable, font_size, dark_header, border,
                                 show_metrics, todos, codex_state)
     if style != "classic":
+        todos = screen_todos(todos)
         return render_information(status, captured_at, title, subtitle, note or "", style,
                                   font_size, dark_header, border, show_metrics, todos, codex_state)
     image = Image.new("1", (WIDTH, HEIGHT), 1)

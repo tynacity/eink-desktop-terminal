@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from timetable import database_path
-from shared_todos import TodoStore
+from shared_todos import TodoStore, screen_todos
 
 
 class SharedTaskTests(unittest.TestCase):
@@ -35,13 +35,24 @@ class SharedTaskTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.apply("done", uid=old["id"])
 
-    def test_last_slot_is_atomic(self):
-        for n in range(5):
+    def test_concurrent_additions_beyond_six_keep_ids_and_screen_order(self):
+        for n in range(6):
             self.store.apply("add", text=str(n))
         with ThreadPoolExecutor(2) as pool:
-            results = [pool.submit(store.apply, "add", text="第六条") for store in (self.store, self.peer)]
-            self.assertCountEqual([type(r.exception()) for r in results], [type(None), ValueError])
-        self.assertEqual(len(self.store.list()), 6)
+            futures = [pool.submit(store.apply, "add", text=title)
+                       for store, title in ((self.store, "第七件"), (self.peer, "第八件"))]
+            for future in futures:
+                future.result()
+        rows = self.store.list()
+        self.assertEqual(len(rows), 8)
+        self.assertCountEqual([r["text"] for r in rows[6:]], ["第七件", "第八件"])
+        self.store.apply("edit", index=8, text="新标题")
+        self.store.apply("done", index=1)
+        self.peer.apply("done", index=2)
+        self.assertEqual([r["id"] for r in screen_todos(self.store.list())], [r["id"] for r in rows[2:]])
+        self.store.apply("done", index=3)
+        self.assertEqual([r["id"] for r in screen_todos(self.store.list())], [r["id"] for r in rows[3:]] + [rows[0]["id"]])
+        self.assertEqual(self.peer.list()[-1]["text"], "新标题")
 
     def test_failed_migration_retries_without_touching_legacy(self):
         self.store.legacy.write_text("{}", encoding="utf-8")
