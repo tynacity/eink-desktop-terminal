@@ -1,6 +1,7 @@
 """Exercise real Qt worker completion and desktop scheduling without hardware."""
 
 from contextlib import ExitStack
+from datetime import datetime
 import os
 from pathlib import Path
 import json
@@ -18,7 +19,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image
-from PySide6.QtCore import QLockFile, Qt
+from PySide6.QtCore import QLockFile, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -452,6 +453,66 @@ class DesktopControlTests(unittest.TestCase):
         self.assertGreaterEqual(w.width(), 860)
         w.open_page("todos")
         self.assertEqual([r["text"] for r in editor.rows], ["改过的第一件", "第二件"])
+        self.sender.assert_not_called()
+
+    def test_one_capture_and_progress_shared_by_list_week_and_day(self):
+        w, calendar, editor = self.window, self.window.agenda, self.window.todo_editor
+        now = datetime.fromisoformat("2026-12-01T09:00+08:00")
+        for target in ("agenda.planner.campus_now", "todo_editor.campus_now"):
+            self.stack.enter_context(patch(target, return_value=now))
+        w.show()
+        w.open_page("agenda")
+        calendar.selected = now.date()
+        calendar.view("week")
+        editor.input.setText("绘图练习")
+        QTest.keyClick(editor.input, Qt.Key.Key_Return)
+        self.assertEqual(w.todo_store.list()[0]["text"], "绘图练习")
+        self.assertIsNone(calendar.week_grid.item(0, 2))
+        editor.input.setText("绘图练习")
+        w.open_page("todos")
+        self.assertEqual(editor.input.text(), "绘图练习")
+
+        def set_progress():
+            dialog = QApplication.activeModalWidget()
+            dialog.repeat.setCurrentIndex(dialog.repeat.findData("progress"))
+            dialog.save()
+
+        QTimer.singleShot(0, set_progress)
+        editor.dates.click()
+        self.assertEqual(editor.input.text(), "")
+        self.assertEqual([r["text"] for r in editor.rows], ["D1 · 绘图练习", "绘图练习"])
+        w.open_page("agenda")
+        self.assertEqual(calendar.week_grid.item(0, 2).text(), "D1 · 绘图练习")
+        w.open_page("todos")
+        d1 = editor.rows[0]["event"]["id"]
+        editor.list.item(0).setCheckState(Qt.CheckState.Checked)
+        self.pump_until(lambda: editor.list.item(0).text().startswith("D2 ·"))
+        self.assertEqual(w.todo_store.list(), [{"id": 1, "text": "绘图练习", "done": False}])
+        w.open_page("agenda")
+        calendar.check_event(d1, True)  # A second view can still be holding yesterday's checkbox.
+        qt_app.processEvents()
+        self.assertEqual(calendar.week_grid.item(0, 2).checkState(), Qt.CheckState.Checked)
+        self.assertEqual(calendar.week_grid.item(0, 3).text(), "D2 · 绘图练习")
+        calendar.column_clicked(3)
+        day_check, = calendar.day_view.widget().findChildren(app.QCheckBox)
+        self.assertEqual(day_check.accessibleName(), "D2 · 绘图练习")
+        day_check.click()
+        qt_app.processEvents()
+        w.open_page("todos")
+        self.assertEqual([r["text"] for r in editor.rows if not r["done"]], ["D3 · 绘图练习", "绘图练习"])
+        self.assertEqual(editor.rows[2]["event"]["start"], "2026-12-03T09:00")
+        editor.set_filter("done")
+        self.assertEqual(editor.list.count(), 2)
+        editor.list.item(1).setCheckState(Qt.CheckState.Unchecked)
+        self.pump_until(lambda: editor.list.count() == 1)
+        w.open_page("agenda")
+        self.assertFalse(calendar.day_view.widget().findChild(app.QCheckBox).isChecked())
+        w.open_page("todos")
+        editor.set_filter("pending")
+        editor.list.setCurrentRow(0)
+        with patch.object(app.QMessageBox, "question", return_value=app.QMessageBox.StandardButton.Yes):
+            editor.remove()
+        self.assertEqual(editor.rows, [{"id": 1, "text": "绘图练习", "done": False}])
         self.sender.assert_not_called()
 
     def test_shared_editors_and_latest_tasks_after_cooldown(self):

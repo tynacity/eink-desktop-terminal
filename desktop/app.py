@@ -275,7 +275,7 @@ class MainWindow(QMainWindow):
         self.navigation.setObjectName("navigation")
         self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.nav_items = {}
-        for key, title in (("", "个人"), ("todos", "待办清单"), ("agenda", "课程与日程"),
+        for key, title in (("", "个人"), ("todos", "清单"), ("agenda", "日历"),
                            ("", "墨水屏"), ("device", "设备总览"), ("image", "自定义图片"),
                            ("design", "状态页设计"), ("settings", "画面与更新"), ("logs", "运行日志")):
             item = QListWidgetItem(title, self.navigation)
@@ -301,7 +301,7 @@ class MainWindow(QMainWindow):
         self.header = QWidget()
         header = QHBoxLayout(self.header)
         header.setContentsMargins(0, 0, 0, 0)
-        self.page_title = label("待办清单", "pageTitle")
+        self.page_title = label("清单", "pageTitle")
         header.addWidget(self.page_title)
         header.addStretch()
         self.task_date = label("", "muted")
@@ -320,7 +320,9 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         body.addWidget(self.pages, 1)
         self.todo_editor = TodoEditor(self.todo_store)
+        body.insertWidget(1, self.todo_editor.entry)
         self.agenda = AgendaPane(self.todo_store.path.with_name("timetable.sqlite3"))
+        self.agenda.attach_editor(self.todo_editor)
         self.agenda.compactChanged.connect(self.switch_compact)
         self.page_widgets = {"todos": self.todo_editor, "agenda": self.agenda,
                              "device": self.build_overview(), "image": self.build_image_editor(),
@@ -332,7 +334,7 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(workspace, 1)
         self.navigation.currentRowChanged.connect(self.change_page)
         self.open_page("todos")
-        quick_add = QAction("记待办", self)
+        quick_add = QAction("记一件事", self)
         quick_add.setShortcut("Ctrl+N")
         quick_add.triggered.connect(self.focus_task_entry)
         self.addAction(quick_add)
@@ -737,7 +739,7 @@ class MainWindow(QMainWindow):
         self.tray.setToolTip("桌面终端 · 自动更新已暂停")
         menu = QMenu(self)
         menu.addAction("打开桌面终端", self.show_window)
-        menu.addAction("记待办", self.focus_task_entry)
+        menu.addAction("记一件事", self.focus_task_entry)
         menu.addAction("今日小窗", lambda: self.activate_page("compact"))
         self.tray_toggle = menu.addAction("开始自动更新", self.toggle_updates)
         menu.addSeparator()
@@ -769,9 +771,9 @@ class MainWindow(QMainWindow):
         self.pages.setCurrentWidget(self.page_widgets[key])
         self.page_title.setText(item.text())
         self.setWindowTitle(f"{item.text()} · 桌面终端")
-        self.header.setVisible(key != "agenda")
-        self.task_date.setVisible(key == "todos")
         controls = key not in ("todos", "agenda")
+        self.todo_editor.entry.setVisible(not controls)
+        self.task_date.setVisible(not controls)
         self.device_actions.setVisible(controls)
         self.notice.setVisible(controls)
 
@@ -799,12 +801,16 @@ class MainWindow(QMainWindow):
     def open_tray_message(self):
         if self.agenda.reminder_shown:
             self.activate_page("agenda")
-            self.agenda.view("events")
+            self.agenda.open_reminder()
         else:
             self.show_window()
 
     def focus_task_entry(self):
-        self.activate_page("todos")
+        if self.pages.currentWidget() is self.agenda and self.agenda.compact_view.isHidden():
+            self.show_window()
+            self.todo_editor.input.setFocus()
+        else:
+            self.activate_page("todos")
 
     def fill_settings(self):
         settings = self.settings
@@ -2040,7 +2046,7 @@ def main():
         tray.setToolTip("桌面终端 · 日程提醒")
         def open_events():
             window.set_compact(False)
-            window.view("events")
+            window.open_reminder()
             window.showNormal()
             window.raise_()
             window.activateWindow()

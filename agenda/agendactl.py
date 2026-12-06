@@ -15,18 +15,21 @@ from terminal_errors import JsonParser, catalog_result, code_for, describe, tagg
 
 
 def add_event_commands(commands):
+    quick = commands.add_parser("add", help="记一件事，可选日期和重复方式")
+    quick.set_defaults(action="add")
     actions = commands.add_parser("event", help="管理个人日程和截止事项").add_subparsers(dest="action", required=True)
     listing = actions.add_parser("list", help="列出所有安排，或只看指定日期")
     listing.add_argument("--date")
-    for action in ("add", "edit"):
-        sub = actions.add_parser(action, help="添加安排" if action == "add" else "修改安排")
+    for action, sub in (("add", quick), ("add", actions.add_parser("add", help="添加安排")),
+                        ("edit", actions.add_parser("edit", help="修改安排"))):
         if action == "add":
             sub.add_argument("title", help="名称")
         else:
             sub.add_argument("id", help="单次或整组编号")
             sub.add_argument("--title")
         sub.add_argument("--kind", choices=("event", "deadline"))
-        sub.add_argument("--at", dest="start", required=action == "add", help="开始或截止时间，如 2026-12-01T14:00")
+        sub.add_argument("--at", dest="start", required=action == "add" and sub is not quick,
+                         help="开始或截止时间，如 2026-12-01T14:00")
         end_options = sub.add_mutually_exclusive_group()
         end_options.add_argument("--end", help="可选的结束日期和时间")
         if action == "edit":
@@ -54,6 +57,10 @@ def event_command(args, path):
         values["end"] = None
     if not values:
         raise ValueError("请指定要修改的内容")
+    if args.command == "add" and not args.start:
+        if values.keys() != {"title"}:
+            raise ValueError("指定时间、重复或提醒时，请填写 --at")
+        return TodoStore(path.parent).apply("add", text=args.title)[-1]
     return write_event(path, values, getattr(args, "id", None))
 
 
@@ -91,7 +98,7 @@ def run():
         rows = (store.list() if args.operation == "list" else
                 store.apply(args.operation, text=getattr(args, "text", None), uid=getattr(args, "uid", None)))
         return {"todos": rows}
-    if args.command == "event":
+    if args.command in ("add", "event"):
         try:
             return event_command(args, event_path)
         except ValueError as exc:

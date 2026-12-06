@@ -2,19 +2,24 @@
 
 import sqlite3
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QSignalBlocker, QTimer
+from PySide6.QtCore import QPointF, QRectF, Qt, QSignalBlocker, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
                                QVBoxLayout, QWidget)
 
+from agenda.personal import read_events, write_event
+from agenda.recurrence import agenda_items
+from agenda.timetable import campus_now
 from terminal_errors import code_for, notice
 
 
 class TaskDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
         super().paint(painter, option, index)
+        if index.data(Qt.ItemDataRole.CheckStateRole) is None:
+            return
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
         rect = opt.widget.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, opt, opt.widget)
@@ -35,6 +40,9 @@ class TaskDelegate(QStyledItemDelegate):
 
 
 class TodoEditor(QWidget):
+    detailsRequested = Signal(object)
+    datedChanged = Signal()
+
     def __init__(self, store):
         super().__init__()
         self.store = store
@@ -45,21 +53,28 @@ class TodoEditor(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
 
+        self.entry = QWidget()
+        entry_layout = QVBoxLayout(self.entry)
+        entry_layout.setContentsMargins(0, 0, 0, 0)
         entry = QHBoxLayout()
+        entry_layout.addLayout(entry)
         self.input = QLineEdit()
         self.input.setObjectName("taskEntry")
-        self.input.setPlaceholderText("记一件待办，按回车添加")
-        self.input.setAccessibleName("新待办")
+        self.input.setPlaceholderText("记一件事，按回车添加")
+        self.input.setAccessibleName("新事项名称")
         self.input.setMaxLength(100)
         self.input.setClearButtonEnabled(True)
         self.input.returnPressed.connect(self.add)
         entry.addWidget(self.input, 1)
-        add = QPushButton("添加待办")
+        self.dates = QPushButton("日期与重复…")
+        self.dates.clicked.connect(lambda: self.detailsRequested.emit(None))
+        entry.addWidget(self.dates)
+        add = QPushButton("添加")
         add.setObjectName("primary")
         add.setMinimumHeight(33)
         add.clicked.connect(self.add)
         entry.addWidget(add)
-        layout.addLayout(entry)
+        layout.addWidget(self.entry)
 
         card = QFrame()
         card.setObjectName("card")
@@ -96,15 +111,18 @@ class TodoEditor(QWidget):
         self.views.addWidget(self.empty)
         inner.addWidget(self.views, 1)
         actions = QHBoxLayout()
-        hint = QLabel("空格勾选   ·   双击改名")
+        hint = QLabel("空格勾选　·　双击修改")
         hint.setObjectName("caption")
         actions.addWidget(hint)
         actions.addStretch()
         self.rename = QPushButton("改名")
-        self.rename.clicked.connect(lambda: self.list.editItem(self.list.currentItem()) if self.list.currentItem() else None)
+        self.rename.clicked.connect(self.edit_selected)
+        self.schedule = QPushButton("安排日期…")
+        self.schedule.clicked.connect(lambda: self.detailsRequested.emit(self.selected_row()))
+        self.list.itemDoubleClicked.connect(self.edit_dated)
         self.delete = QPushButton("删除")
         self.delete.clicked.connect(self.remove)
-        for btn in (self.rename, self.delete):
+        for btn in (self.schedule, self.rename, self.delete):
             btn.setObjectName("taskAction")
             actions.addWidget(btn)
         self.list.currentItemChanged.connect(self.selection_changed)
@@ -113,8 +131,9 @@ class TodoEditor(QWidget):
         self.message = QLabel()
         self.message.setWordWrap(True)
         self.message.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.message)
+        entry_layout.addWidget(self.message)
         self.message.hide()
+        self.input.textEdited.connect(self.message.hide)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(1500)
@@ -126,9 +145,33 @@ class TodoEditor(QWidget):
         self.display(self.rows)
 
     def selection_changed(self, *args):
-        enabled = self.list.currentItem() is not None
-        self.rename.setEnabled(enabled)
-        self.delete.setEnabled(enabled)
+        row = self.selected_row()
+        self.schedule.setVisible(bool(row and "event" not in row))
+        self.rename.setText("修改" if row and "event" in row else "改名")
+        self.rename.setEnabled(bool(row))
+        self.delete.setEnabled(bool(row))
+
+    def selected_row(self):
+        item = self.list.currentItem()
+        if item is not None:
+            return next((r for r in self.rows if r["id"] == item.data(Qt.ItemDataRole.UserRole)), None)
+
+    def edit_dated(self, item):
+        row = self.selected_row()
+        if row and "event" in row:
+            self.detailsRequested.emit(row)
+
+    def edit_selected(self):
+        row = self.selected_row()
+        if row and "event" in row:
+            self.detailsRequested.emit(row)
+        elif row:
+            self.list.editItem(self.list.currentItem())
+
+    def read_rows(self):
+        dated = agenda_items(read_events(self.store.path), campus_now())
+        return [{"id": f"event:{item['id']}", "text": item["title"], "done": item["done"], "event": item}
+                for item in dated] + self.store.list()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -138,7 +181,7 @@ class TodoEditor(QWidget):
         if not self.isVisible() or self.list.state() == QAbstractItemView.State.EditingState:
             return
         try:
-            rows = self.store.list()
+            rows = self.read_rows()
         except (OSError, ValueError, sqlite3.Error) as exc:
             self.show_error(exc)
             return
@@ -168,8 +211,14 @@ class TodoEditor(QWidget):
         with QSignalBlocker(self.list):
             self.list.clear()
             for row in visible:
-                item = QListWidgetItem(row["text"])
-                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEditable)
+                event = row.get("event")
+                title = row["text"]
+                if event:
+                    title += "　·　" + event["start"].replace("T", " ")
+                item = QListWidgetItem(title)
+                item.setToolTip(title)
+                flags = item.flags() | Qt.ItemFlag.ItemIsUserCheckable
+                item.setFlags(flags if event else flags | Qt.ItemFlag.ItemIsEditable)
                 item.setData(Qt.ItemDataRole.UserRole, row["id"])
                 item.setCheckState(Qt.CheckState.Checked if row["done"] else Qt.CheckState.Unchecked)
                 if row["done"]:
@@ -190,7 +239,16 @@ class TodoEditor(QWidget):
 
     def change(self, operation, *, from_item=False, **args):
         try:
-            rows = self.store.apply(operation, **args)
+            uid = args.get("uid")
+            if isinstance(uid, str) and uid.startswith("event:"):
+                event_id = uid.removeprefix("event:")
+                if operation == "remove":
+                    write_event(self.store.path, {}, event_id, remove=True)
+                else:
+                    write_event(self.store.path, {"done": operation == "done"}, event_id, now=campus_now())
+                self.datedChanged.emit()
+            else:
+                self.store.apply(operation, **args)
         except (OSError, ValueError, sqlite3.Error) as exc:
             self.show_error(exc, write=True)
             self.dirty = True
@@ -199,16 +257,21 @@ class TodoEditor(QWidget):
         self.message.hide()
         if from_item:
             # Qt still owns the item during this signal, even if its new state hides it.
-            self.rows = rows
             self.dirty = True
             QTimer.singleShot(0, self.refresh)
         else:
-            self.display(rows)
+            self.dirty = True
+            self.refresh()
         return True
 
     def add(self):
-        if self.input.text().strip() and self.change("add", text=self.input.text()):
+        title = self.input.text().strip()
+        if title and self.change("add", text=title):
             self.input.clear()
+            if not self.isVisible():
+                self.message.setText(f"已加入清单 · {title}")
+                self.message.setProperty("read_failed", False)
+                self.message.show()
             if self.mode == "done":
                 self.set_filter("pending")
             self.list.setCurrentRow(self.list.count() - 1)
@@ -220,8 +283,13 @@ class TodoEditor(QWidget):
         if item is None:
             return
         uid = item.data(Qt.ItemDataRole.UserRole)
-        title = item.text()
-        if QMessageBox.question(self, "删除待办", f"删除「{title}」？",
+        row = self.selected_row()
+        event = row.get("event", {})
+        if "series_id" in event:
+            uid = f"event:{event['series_id']}"
+        question = (f"删除「{event['base_title']}」的所有期数和完成记录？" if "series_id" in event
+                    else f"删除「{row['text']}」？")
+        if QMessageBox.question(self, "删除事项", question,
                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
             self.change("remove", uid=uid)
@@ -236,5 +304,5 @@ class TodoEditor(QWidget):
         done = item.checkState() == Qt.CheckState.Checked
         if done != row["done"]:
             self.change("done" if done else "undo", uid=uid, from_item=True)
-        elif item.text() != row["text"]:
+        elif "event" not in row and item.text() != row["text"]:
             self.change("edit", uid=uid, text=item.text(), from_item=True)

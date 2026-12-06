@@ -1,4 +1,5 @@
 import json
+from datetime import date, timedelta
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -36,6 +37,19 @@ class AgendaErrorTests(unittest.TestCase):
         source.write_text("{", encoding="utf-8")
         self.assertEqual(self.invoke("import", str(source))[1]["code"], "AGENDA-004")
         self.assertFalse((self.data / "timetable.sqlite3").exists())
+
+    def test_add_with_or_without_date_uses_existing_task_and_calendar_commands(self):
+        code, plain = self.invoke("add", "绘图练习")
+        self.assertEqual((code, plain["text"]), (0, "绘图练习"))
+        first = date.today() + timedelta(days=7)
+        args = ("add", "绘图练习", "--at", f"{first} 09:00", "--repeat", "progress", "--steps", "20")
+        code, dated = self.invoke(*args)
+        self.assertEqual((code, dated["title"]), (0, "D1 · 绘图练习"))
+        self.invoke("event", "done", dated["id"])
+        next_day = self.invoke("event", "list", "--date", str(first + timedelta(days=1)))[1]["events"]
+        self.assertEqual(next_day[0]["title"], "D2 · 绘图练习")
+        self.assertEqual(self.invoke("todo", "list")[1]["todos"], [plain])
+        self.assertEqual(self.invoke("add", "无日期", "--repeat", "monthly")[0], 1)
 
     def test_locked_and_damaged_databases_have_different_recovery_advice(self):
         path = self.data / "timetable.sqlite3"

@@ -8,7 +8,8 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from agenda.planner import AgendaPane, EventDialog
 from personal import read_events, write_event
@@ -74,7 +75,7 @@ class CompactWindowTests(unittest.TestCase):
         self.assertIn("STORE-004", w.compact_warning.toolTip())
         self.assertEqual(w.compact_title.text(), "早课")
 
-    def test_add_progress_in_dialog_check_in_table_and_deliver_once(self):
+    def test_add_progress_in_dialog_check_in_week_and_deliver_once(self):
         w = self.window
         w.set_compact(False)
         dialog = EventDialog(w, self.clock.return_value.date())
@@ -83,13 +84,15 @@ class CompactWindowTests(unittest.TestCase):
         self.assertEqual(dialog.steps.value(), 20)
         dialog.save()
         self.assertEqual(dialog.result(), dialog.DialogCode.Accepted)
-        w.view("events")
         w.reload(force=True)
-        self.assertEqual(w.event_table.item(0, 1).text(), "D1 · 绘图练习")
-        w.event_table.item(0, 4).setCheckState(Qt.CheckState.Checked)
+        first = w.week_grid.item(0, 2)
+        self.assertEqual(first.text(), "D1 · 绘图练习")
+        cell = w.week_grid.visualItemRect(first)
+        QTest.mouseClick(w.week_grid.viewport(), Qt.MouseButton.LeftButton,
+                         pos=QPoint(cell.left() + 9, cell.center().y()))
         self.qt.processEvents()
-        self.assertEqual(w.event_table.item(0, 1).text(), "D2 · 绘图练习")
-        self.assertIn("2026-12-02", w.event_table.item(0, 0).text())
+        self.assertEqual(w.week_grid.item(0, 2).checkState(), Qt.CheckState.Checked)
+        self.assertEqual(w.week_grid.item(0, 3).text(), "D2 · 绘图练习")
         self.clock.return_value = datetime.fromisoformat("2026-12-02T12:00+08:00")
         with patch("agenda.planner.QSystemTrayIcon") as platform:
             platform.isSystemTrayAvailable.return_value = platform.supportsMessages.return_value = True

@@ -21,7 +21,7 @@ def local_stamp(value):
 
 def _read_events(db, uid=None):
     tables = {row[0] for row in db.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('events','event_repeats')")}
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('events','event_repeats','event_reminders')")}
     if "events" not in tables:
         return []
     args = () if uid is None else (uid,)
@@ -40,6 +40,11 @@ def _read_events(db, uid=None):
             raise tagged(ValueError(f"第 {item['id']} 项安排的数据有误"), "STORE-004") from exc
         item["done"] = bool(item["done"])
         by_id[item["id"]] = item
+    if by_id and "event_reminders" in tables:
+        for key, delivered in db.execute("SELECT event_id,notified_at FROM event_reminders" +
+                                         (" WHERE event_id=?" if args else ""), args):
+            if key in by_id:
+                by_id[key].update(remind=True, notified_at=delivered)
     if by_id and "event_repeats" in tables:
         where = " WHERE event_id=?" if args else ""
         for key, mode, steps, remind in db.execute("SELECT event_id,mode,steps,remind FROM event_repeats" + where, args):
@@ -129,7 +134,7 @@ def _mark_occurrence(db, series, number, done, now):
     return {**item, "done": done, "completed_at": stamp}
 
 
-def write_event(path, values, event_id=None, *, remove=False, now=None):
+def write_event(path, values, event_id=None, *, remove=False, now=None, from_todo=None):
     uid, number = _reference(event_id) if event_id is not None else (None, None)
     if uid is not None and not path.exists():
         raise tagged(ValueError("找不到这项安排"), "AGENDA-006")
@@ -146,6 +151,16 @@ def write_event(path, values, event_id=None, *, remove=False, now=None):
             id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, kind TEXT NOT NULL,
             start TEXT NOT NULL, end TEXT, place TEXT NOT NULL, done INTEGER NOT NULL)""")
         old = None
+        if from_todo is not None:
+            if uid is not None or remove:
+                raise ValueError("请选择一条待办安排日期")
+            has_todos = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='todos'").fetchone()
+            source = db.execute("SELECT text,done FROM todos WHERE id=?", (from_todo,)).fetchone() if has_todos else None
+            if source is None:
+                raise tagged(ValueError("这条待办已删除或已安排日期"), "AGENDA-006")
+            values = {"title": source["text"], **values, "done": bool(source["done"])}
+            # The original stays intact if validating or saving the dated item fails.
+            db.execute("DELETE FROM todos WHERE id=?", (from_todo,))
         if uid is not None:
             rows = _read_events(db, uid)
             if not rows:
@@ -185,8 +200,6 @@ def write_event(path, values, event_id=None, *, remove=False, now=None):
             raise ValueError("总步数须在 1 至 9999 之间")
         if mode != "progress" and values.get("steps") is not None:
             raise ValueError("只有每日递进需要总步数")
-        if mode == "once" and values.get("remind"):
-            raise ValueError("此提醒开关用于循环或递进日程")
         history = item.get("completed", {})
         if history and (mode != old["repeat"] or item["start"][:10] != old["start"][:10]
                         or (steps is not None and steps < max(history))):
@@ -202,7 +215,15 @@ def write_event(path, values, event_id=None, *, remove=False, now=None):
         if mode == "once":
             if old and old.get("repeat"):
                 db.execute("DELETE FROM event_repeats WHERE event_id=?", (uid,))
-            return {k: item[k] for k in ("title", "kind", "start", "end", "place", "done")} | {"id": uid}
+            if item.get("remind"):
+                db.execute("""CREATE TABLE IF NOT EXISTS event_reminders (
+                    event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE, notified_at TEXT)""")
+                db.execute("INSERT OR IGNORE INTO event_reminders(event_id) VALUES(?)", (uid,))
+            elif old and "notified_at" in old:
+                db.execute("DELETE FROM event_reminders WHERE event_id=?", (uid,))
+            return _read_events(db, uid)[0]
+        if old and "notified_at" in old:
+            db.execute("DELETE FROM event_reminders WHERE event_id=?", (uid,))
         _repeat_tables(db)
         if old and old.get("repeat") and (mode != old["repeat"] or item["start"][:10] != old["start"][:10]):
             db.execute("DELETE FROM event_marks WHERE event_id=?", (uid,))
@@ -225,6 +246,9 @@ def claim_reminders(path, moment):
         db.execute("BEGIN IMMEDIATE")
         alerts = list(due_reminders(_read_events(db), moment))
         for item, day in alerts:
+            if "series_id" not in item:
+                db.execute("UPDATE event_reminders SET notified_at=? WHERE event_id=?", (item["start"], item["id"]))
+                continue
             db.execute("""INSERT INTO event_marks(event_id,number,notified_on) VALUES(?,?,?)
                           ON CONFLICT(event_id,number) DO UPDATE SET notified_on=excluded.notified_on""",
                        (item["series_id"], item["number"], day))

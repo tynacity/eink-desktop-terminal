@@ -115,6 +115,10 @@ def due_reminders(events, moment):
     for series in events:
         if not series.get("remind"):
             continue
+        if "repeat" not in series:
+            if not series["done"] and series["start"] <= stamp and series.get("notified_at") != series["start"]:
+                yield series, series["start"][:10]
+            continue
         if series["repeat"] == "progress":
             current = next((item for item in progress_items(series) if not item["done"]), None)
             if current is None or stamp[11:] < series["start"][11:]:

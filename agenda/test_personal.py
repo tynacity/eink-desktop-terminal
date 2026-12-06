@@ -6,6 +6,7 @@ import unittest
 
 from agenda.recurrence import agenda_items
 from personal import claim_reminders, events_on, personal_summary, read_events, screen_snapshot, write_event
+from shared_todos import TodoStore
 
 
 class PersonalAgendaTests(unittest.TestCase):
@@ -13,6 +14,26 @@ class PersonalAgendaTests(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name, "events.sqlite3")
+
+    def test_schedule_existing_todo_atomically_and_deliver_single_reminder(self):
+        store = TodoStore(self.path.parent)
+        todo, = store.apply("add", text="还书")
+        store.apply("done", uid=todo["id"])
+        with self.assertRaises(ValueError):
+            write_event(self.path, {"start": "2027-01-06 10:00", "repeat": "progress", "steps": 4}, from_todo=todo["id"])
+        self.assertTrue(store.list()[0]["done"])
+        self.assertEqual(read_events(self.path), [])
+        result = write_event(self.path, {"start": "2027-01-06 10:00", "remind": True}, from_todo=todo["id"])
+        self.assertTrue(result["done"])
+        self.assertEqual(store.list(), [])
+        now = datetime(2027, 1, 6, 10)
+        self.assertEqual(claim_reminders(self.path, now), [])
+        write_event(self.path, {"done": False}, result["id"])
+        self.assertEqual([r["title"] for r in claim_reminders(self.path, now)], ["还书"])
+        self.assertEqual(claim_reminders(self.path, now), [])
+        write_event(self.path, {"start": "2027-01-07 10:00"}, result["id"])
+        self.assertEqual(claim_reminders(self.path, now), [])
+        self.assertEqual([r["id"] for r in claim_reminders(self.path, now + timedelta(days=1))], [result["id"]])
 
     def test_appointments_across_midnight_and_deadline_at_midnight(self):
         evening = write_event(self.path, {"title": "晚间讨论", "start": "2026-11-30 23:00",
