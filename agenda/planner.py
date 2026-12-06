@@ -1,16 +1,17 @@
 import sqlite3
 from datetime import datetime, timedelta
 
-from PySide6.QtCore import QDate, QDateTime, Qt, QTimer, Signal
+from PySide6.QtCore import QDate, QDateTime, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QCalendarWidget, QCheckBox, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTableWidget,
+    QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QSystemTrayIcon, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from agenda.personal import PHASE_LABELS, event_times, events_on, local_stamp, personal_summary, phase, read_events, write_event
+from agenda.recurrence import agenda_items
+from agenda.personal import PHASE_LABELS, claim_reminders, event_times, events_on, local_stamp, personal_summary, phase, read_events, write_event
 from agenda.timetable import (WEEKDAYS, ImportConflict, campus_now, change_lesson,
                        import_file, parse_date, read_store)
 from shared_todos import TodoStore
@@ -146,51 +147,72 @@ class EventDialog(QDialog):
     def __init__(self, parent, day, item=None):
         super().__init__(parent)
         self.path, self.item = parent.event_path, item
-        self.setWindowTitle("修改安排" if item else "添加安排")
+        self.series = item is not None and "series_id" in item
+        self.setWindowTitle("修改整组日程" if self.series else "修改安排" if item else "添加安排")
         self.setMinimumWidth(420)
         self.date_format = "yyyy-MM-dd HH:mm"
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 18)
         layout.setSpacing(12)
         layout.addWidget(label(self.windowTitle(), "heading"))
-        form = QFormLayout()
+        form = self.form = QFormLayout()
         self.kind = QComboBox()
         self.kind.addItem("日程", "event")
         self.kind.addItem("截止事项", "deadline")
-        self.title_box = QLineEdit(item["title"] if item else "")
+        self.repeat = QComboBox()
+        for title, value in (("不重复", "once"), ("每日递进", "progress"), ("每月固定日", "monthly")):
+            self.repeat.addItem(title, value)
+        self.steps = QSpinBox()
+        self.steps.setRange(1, 9999)
+        self.steps.setValue(item["steps"] if self.series and item["steps"] else 20)
+        self.remind = QCheckBox("到点在电脑上提醒我")
+        self.remind.setChecked(item["remind"] if self.series else True)
+        self.rule_note = label("", "muted")
+        self.rule_note.setWordWrap(True)
+        if self.series:
+            self.repeat.setCurrentIndex(self.repeat.findData(item["repeat"]))
+        self.title_box = QLineEdit(item.get("base_title", item["title"]) if item else "")
         self.place = QLineEdit(item["place"] if item else "")
         self.place.setPlaceholderText("选填")
         self.start, self.end = QDateTimeEdit(), QDateTimeEdit()
         for editor in (self.start, self.end):
             editor.setCalendarPopup(True)
             editor.setDisplayFormat(self.date_format)
-        start = item["start"] if item else datetime.combine(day, campus_now().time()).isoformat(timespec="minutes")
+        start = item.get("series_start", item["start"]) if item else datetime.combine(day, campus_now().time()).isoformat(timespec="minutes")
         self.start.setDateTime(QDateTime.fromString(start.replace("T", " "), self.date_format))
         self.end.setDateTime(self.start.dateTime().addSecs(3600))
         self.with_end = QCheckBox("有结束时间")
-        self.with_end.setChecked(bool(item and item["end"]))
+        end = item.get("series_end", item["end"]) if item else None
+        self.with_end.setChecked(bool(end))
         if item:
             self.kind.setCurrentIndex(self.kind.findData(item["kind"]))
-            if item["end"]:
-                self.end.setDateTime(QDateTime.fromString(item["end"].replace("T", " "), self.date_format))
+            if end:
+                self.end.setDateTime(QDateTime.fromString(end.replace("T", " "), self.date_format))
         self.start_label = label("")
         form.addRow("类型", self.kind)
         form.addRow("名称", self.title_box)
+        form.addRow("重复", self.repeat)
+        form.addRow("总步数", self.steps)
         form.addRow(self.start_label, self.start)
         form.addRow(self.with_end, self.end)
         form.addRow("地点", self.place)
+        form.addRow(self.remind)
+        form.addRow(self.rule_note)
         layout.addLayout(form)
         row = QHBoxLayout()
         layout.addLayout(row)
         if item:
-            button("删除", self.remove, row)
-            button("改回未完成" if item["done"] else "标为完成", lambda: self.save(done=not item["done"]), row)
+            button("删除整组" if self.series else "删除", self.remove, row)
+            if not self.series:
+                button("改回未完成" if item["done"] else "标为完成", lambda: self.save(done=not item["done"]), row)
         row.addStretch()
         button("取消", self.reject, row)
-        button("保存", lambda: self.save(), row).setDefault(True)
+        button("保存整组" if self.series else "保存", self.save, row).setDefault(True)
         self.kind.currentIndexChanged.connect(self.update_fields)
         self.with_end.toggled.connect(self.update_fields)
         self.start.dateTimeChanged.connect(self.align_end)
+        self.start.dateTimeChanged.connect(self.update_fields)
+        self.repeat.currentIndexChanged.connect(self.update_fields)
         self.update_fields()
         self.title_box.setFocus()
 
@@ -200,22 +222,42 @@ class EventDialog(QDialog):
 
     def update_fields(self):
         event = self.kind.currentData() == "event"
-        self.start_label.setText("开始时间" if event else "截止时间")
+        mode = self.repeat.currentData()
+        self.form.setRowVisible(self.steps, mode == "progress")
+        self.form.setRowVisible(self.remind, mode != "once")
+        self.form.setRowVisible(self.rule_note, mode != "once")
+        if mode == "progress":
+            self.rule_note.setText("勾完当前步骤，下一步排在次日。")
+        elif mode == "monthly":
+            day = self.start.date().day()
+            self.rule_note.setText(f"每月 {day} 日" + ("，遇到短月取月底。" if day > 28 else "。"))
+        self.start_label.setText("首次时间" if mode != "once" else "开始时间" if event else "截止时间")
         self.with_end.setVisible(event)
         self.end.setVisible(event)
         self.end.setEnabled(self.with_end.isChecked())
 
-    def save(self, *, done=None):
+    def save(self, checked=False, *, done=None):
         values = {"title": self.title_box.text().strip(), "kind": self.kind.currentData(),
                   "start": self.start.dateTime().toString("yyyy-MM-ddTHH:mm"), "place": self.place.text().strip(),
                   "end": (self.end.dateTime().toString("yyyy-MM-ddTHH:mm")
                           if self.kind.currentData() == "event" and self.with_end.isChecked() else None)}
+        mode = self.repeat.currentData()
+        values["repeat"] = mode
+        if mode == "progress":
+            values["steps"] = self.steps.value()
+        if mode != "once":
+            values["remind"] = self.remind.isChecked()
         if done is not None:
             values["done"] = done
-        self.persist({k: v for k, v in values.items() if not self.item or self.item[k] != v})
+        old = dict(self.item or {})
+        if self.series:
+            old.update(title=old["base_title"], start=old["series_start"], end=old["series_end"])
+        self.persist({k: v for k, v in values.items() if old.get(k) != v})
 
     def remove(self):
-        if QMessageBox.question(self, "删除安排", f"删除「{self.item['title']}」？",
+        title = self.item.get("base_title", self.item["title"])
+        message = f"删除「{title}」的所有期数和完成记录？" if self.series else f"删除「{title}」？"
+        if QMessageBox.question(self, "删除整组日程" if self.series else "删除安排", message,
                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
             self.persist({}, remove=True)
@@ -223,7 +265,8 @@ class EventDialog(QDialog):
     def persist(self, values, remove=False):
         try:
             if remove or values or self.item is None:
-                write_event(self.path, values, self.item["id"] if self.item else None, remove=remove)
+                uid = self.item.get("series_id", self.item["id"]) if self.item else None
+                write_event(self.path, values, uid, remove=remove)
         except (ValueError, OSError, sqlite3.Error) as exc:
             QMessageBox.warning(self, "无法保存安排", notice(code_for(exc, "AGENDA-008"), exc))
             return
@@ -232,6 +275,7 @@ class EventDialog(QDialog):
 
 class AgendaPane(QWidget):
     compactChanged = Signal(bool)
+    reminderFailed = Signal(str)
 
     def __init__(self, path, *, standalone=False):
         super().__init__()
@@ -239,6 +283,7 @@ class AgendaPane(QWidget):
         self.event_path = path.with_name("events.sqlite3")
         self.events = []
         self.events_error = ""
+        self.reminder_shown = False
         self.table = None
         self.selected = campus_now().date()
         self.clock_minute = None
@@ -363,6 +408,7 @@ class AgendaPane(QWidget):
         for col in (1, 3):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
         self.event_table.cellActivated.connect(self.open_event_row)
+        self.event_table.itemChanged.connect(self.check_event)
         self.pages.addWidget(self.event_table)
         if standalone:
             self.todo_editor = TodoEditor(TodoStore(path.parent))
@@ -416,6 +462,34 @@ class AgendaPane(QWidget):
         super().showEvent(event)
         if hasattr(self, "timer"):
             self.reload(force=True)
+
+    def start_reminders(self, tray):
+        self.reminder_tray = tray
+        self.reminder_error = ""
+        self.reminder_timer = QTimer(self)
+        self.reminder_timer.timeout.connect(self.check_reminders)
+        self.reminder_timer.start(15_000)
+        QTimer.singleShot(0, self.check_reminders)
+
+    def check_reminders(self):
+        if not (self.reminder_tray.isVisible() and QSystemTrayIcon.isSystemTrayAvailable()
+                and QSystemTrayIcon.supportsMessages()):
+            return
+        try:
+            due = claim_reminders(self.event_path, campus_now())
+            self.reminder_error = ""
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            message = notice(code_for(exc, "STORE-005"), exc)
+            if message != self.reminder_error:
+                self.reminder_error = message
+                self.reminderFailed.emit(message)
+            return
+        if due:
+            lines = [f"{item['start'][5:10]}  {item['start'][11:]}　{item['title']}" for item in due[:3]]
+            if len(due) > 3:
+                lines.append(f"另有 {len(due) - 3} 项")
+            self.reminder_shown = True
+            self.reminder_tray.showMessage("日程提醒", "\n".join(lines))
 
     def set_compact(self, enabled):
         if enabled == (not self.compact_view.isHidden()):
@@ -552,7 +626,7 @@ class AgendaPane(QWidget):
         following = ""
         stamp = now.strftime("%Y-%m-%dT%H:%M")
         if status.get("current") or (featured and featured["start"] <= stamp):
-            future = [item for item in self.events if item["start"] > stamp] if not self.events_error else []
+            future = [item for item in agenda_items(self.events, now) if item["start"] > stamp] if not self.events_error else []
             event = personal_summary({"next": upcoming}, future, now).get("featured_event")
             if event:
                 following = f"接下来　{event['date_text']} {event['time_text']}  {event['title']}  {event['place']}"
@@ -604,7 +678,7 @@ class AgendaPane(QWidget):
             self.nav_title.setText("我的安排")
             if self.events and not self.events_error:
                 self.render_events()
-                self.hint.setText("双击安排可修改或标为完成")
+                self.hint.setText("勾选完成，双击名称修改安排")
                 self.pages.setCurrentIndex(3)
             else:
                 self.empty_title.setText("个人日程暂时打不开" if self.events_error else "还没有个人安排")
@@ -745,28 +819,51 @@ class AgendaPane(QWidget):
         self.day_view.setWidget(content)
 
     def render_events(self):
-        stamp = local_stamp(campus_now().isoformat())
-        active = [e for e in self.events if phase(e, stamp) not in ("past", "done")]
-        history = [e for e in reversed(self.events) if phase(e, stamp) in ("past", "done")]
-        self.event_table.setRowCount(len(self.events))
-        for row, item in enumerate(active + history):
-            clock = item["start"].replace("T", " ")
-            if item["end"]:
-                clock += " – " + (item["end"][11:] if item["end"][:10] == item["start"][:10]
-                                  else item["end"].replace("T", " "))
-            state = phase(item, stamp)
-            progress = "待完成" if state == "upcoming" and item["kind"] == "deadline" else PHASE_LABELS[state]
-            cells = (clock, item["title"], "截止事项" if item["kind"] == "deadline" else "日程", item["place"], progress)
-            for col, value in enumerate(cells):
-                cell = QTableWidgetItem(value)
-                cell.setToolTip(value)
-                if col == 0:
-                    cell.setData(Qt.ItemDataRole.UserRole, item["id"])
-                self.event_table.setItem(row, col, cell)
+        now = campus_now()
+        stamp = local_stamp(now.isoformat())
+        items = agenda_items(self.events, now)
+        active = [e for e in items if phase(e, stamp) not in ("past", "done")]
+        history = [e for e in reversed(items) if phase(e, stamp) in ("past", "done")]
+        with QSignalBlocker(self.event_table):
+            self.event_table.setRowCount(len(items))
+            for row, item in enumerate(active + history):
+                clock = item["start"].replace("T", " ")
+                if item["end"]:
+                    clock += " – " + (item["end"][11:] if item["end"][:10] == item["start"][:10]
+                                      else item["end"].replace("T", " "))
+                kind = "截止事项" if item["kind"] == "deadline" else "日程"
+                if item.get("repeat") == "progress":
+                    kind = f"递进 · 共 {item['steps']} 步"
+                elif item.get("repeat") == "monthly":
+                    kind = f"每月 {int(item['series_start'][8:10])} 日"
+                state = phase(item, stamp)
+                cells = (clock, item["title"], kind, item["place"], PHASE_LABELS[state])
+                for col, value in enumerate(cells):
+                    cell = QTableWidgetItem(value)
+                    cell.setToolTip(value)
+                    if col == 0:
+                        cell.setData(Qt.ItemDataRole.UserRole, item)
+                    elif col == 4:
+                        if item.get("completed_at"):
+                            cell.setToolTip("完成于 " + item["completed_at"].replace("T", " "))
+                        cell.setFlags(cell.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                        cell.setCheckState(Qt.CheckState.Checked if item["done"] else Qt.CheckState.Unchecked)
+                    self.event_table.setItem(row, col, cell)
+
+    def check_event(self, cell):
+        if cell.column() != 4:
+            return
+        item = self.event_table.item(cell.row(), 0).data(Qt.ItemDataRole.UserRole)
+        done = cell.checkState() == Qt.CheckState.Checked
+        try:
+            write_event(self.event_path, {"done": done}, item["id"], now=campus_now())
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            QMessageBox.warning(self, "无法更新完成状态", notice(code_for(exc, "AGENDA-008"), exc))
+        QTimer.singleShot(0, lambda: self.reload(force=True))
 
     def open_event_row(self, row, col):
-        uid = self.event_table.item(row, 0).data(Qt.ItemDataRole.UserRole)
-        self.edit_event(next(item for item in self.events if item["id"] == uid))
+        if col != 4:
+            self.edit_event(self.event_table.item(row, 0).data(Qt.ItemDataRole.UserRole))
 
     def edit_event(self, item):
         if EventDialog(self, self.selected, item).exec() == QDialog.DialogCode.Accepted:

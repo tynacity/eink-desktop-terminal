@@ -4,14 +4,14 @@ from datetime import datetime
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
-from agenda.planner import AgendaPane
-from personal import write_event
+from agenda.planner import AgendaPane, EventDialog
+from personal import read_events, write_event
 from test_timetable import sample
 from timetable import change_lesson, import_file
 
@@ -73,3 +73,30 @@ class CompactWindowTests(unittest.TestCase):
         self.assertTrue(w.compact_warning.isVisible())
         self.assertIn("STORE-004", w.compact_warning.toolTip())
         self.assertEqual(w.compact_title.text(), "早课")
+
+    def test_add_progress_in_dialog_check_in_table_and_deliver_once(self):
+        w = self.window
+        w.set_compact(False)
+        dialog = EventDialog(w, self.clock.return_value.date())
+        dialog.title_box.setText("绘图练习")
+        dialog.repeat.setCurrentIndex(dialog.repeat.findData("progress"))
+        self.assertEqual(dialog.steps.value(), 20)
+        dialog.save()
+        self.assertEqual(dialog.result(), dialog.DialogCode.Accepted)
+        w.view("events")
+        w.reload(force=True)
+        self.assertEqual(w.event_table.item(0, 1).text(), "D1 · 绘图练习")
+        w.event_table.item(0, 4).setCheckState(Qt.CheckState.Checked)
+        self.qt.processEvents()
+        self.assertEqual(w.event_table.item(0, 1).text(), "D2 · 绘图练习")
+        self.assertIn("2026-12-02", w.event_table.item(0, 0).text())
+        self.clock.return_value = datetime.fromisoformat("2026-12-02T12:00+08:00")
+        with patch("agenda.planner.QSystemTrayIcon") as platform:
+            platform.isSystemTrayAvailable.return_value = platform.supportsMessages.return_value = True
+            tray = Mock()
+            w.start_reminders(tray)
+            w.check_reminders()
+            w.check_reminders()
+            tray.showMessage.assert_called_once()
+            self.assertIn("D2 · 绘图练习", tray.showMessage.call_args.args[1])
+        self.assertEqual(len(read_events(w.event_path)), 1)

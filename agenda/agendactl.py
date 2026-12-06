@@ -6,6 +6,7 @@ from pathlib import Path
 
 if not getattr(sys, "frozen", False):
     sys.path.append(str(Path(__file__).resolve().parents[1]))
+from agenda.recurrence import agenda_items
 from agenda.personal import events_on, personal_summary, read_events, screen_snapshot, write_event
 from agenda.timetable import (WEEKDAYS, campus_now, change_lesson, database_path, day_record,
                        import_file, parse_date, read_store, screen_record)
@@ -22,7 +23,7 @@ def add_event_commands(commands):
         if action == "add":
             sub.add_argument("title", help="名称")
         else:
-            sub.add_argument("id", type=int)
+            sub.add_argument("id", help="单次或整组编号")
             sub.add_argument("--title")
         sub.add_argument("--kind", choices=("event", "deadline"))
         sub.add_argument("--at", dest="start", required=action == "add", help="开始或截止时间，如 2026-12-01T14:00")
@@ -31,18 +32,24 @@ def add_event_commands(commands):
         if action == "edit":
             end_options.add_argument("--clear-end", action="store_true", help="清除结束时间")
         sub.add_argument("--place", help="地点")
+        sub.add_argument("--repeat", choices=("once", "progress", "monthly"), help="单次、按完成逐日递进、每月固定日")
+        sub.add_argument("--steps", type=int, help="每日递进的总步数")
+        alert = sub.add_mutually_exclusive_group()
+        alert.add_argument("--remind", dest="remind", action="store_true", help="到点提醒")
+        alert.add_argument("--no-remind", dest="remind", action="store_false", help="关闭到点提醒")
+        sub.set_defaults(remind=None)
     for action, desc in (("done", "标为完成"), ("undo", "改回未完成"), ("remove", "删除安排")):
-        actions.add_parser(action, help=desc).add_argument("id", type=int)
+        actions.add_parser(action, help=desc).add_argument("id", help="单次编号、某一期的编号，或删除整组用的 series_id")
 
 
 def event_command(args, path):
     if args.action == "list":
         events = read_events(path)
-        return {"events": events_on(events, parse_date(args.date)) if args.date else events}
+        return {"events": events_on(events, parse_date(args.date)) if args.date else agenda_items(events, campus_now())}
     if args.action in ("done", "undo", "remove"):
         return write_event(path, {"done": args.action == "done"}, args.id, remove=args.action == "remove")
     values = {key: value for key, value in vars(args).items()
-              if key in ("title", "start", "end", "place", "kind") and value is not None}
+              if key in ("title", "start", "end", "place", "kind", "repeat", "steps", "remind") and value is not None}
     if getattr(args, "clear_end", False) or (values.get("kind") == "deadline" and "end" not in values):
         values["end"] = None
     if not values:

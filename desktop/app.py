@@ -796,6 +796,13 @@ class MainWindow(QMainWindow):
             self.open_page(key)
         self.show_window()
 
+    def open_tray_message(self):
+        if self.agenda.reminder_shown:
+            self.activate_page("agenda")
+            self.agenda.view("events")
+        else:
+            self.show_window()
+
     def focus_task_entry(self):
         self.activate_page("todos")
 
@@ -1952,6 +1959,7 @@ class MainWindow(QMainWindow):
             self.hide()
             event.ignore()
             if not self.tray_hint_shown:
+                self.agenda.reminder_shown = False
                 self.tray.showMessage("墨水屏控制台", "窗口已收起。右键托盘图标可暂停更新或退出程序。")
                 self.tray_hint_shown = True
         elif self.worker is not None or self.eject_worker is not None:
@@ -2028,6 +2036,17 @@ def main():
         # A separately opened timetable directory has no ownership of the USB device.
         window = AgendaPane(database_path(args.data_dir), standalone=True)
         window.setWindowIcon(application_icon())
+        tray = QSystemTrayIcon(window.windowIcon(), window)
+        tray.setToolTip("桌面终端 · 日程提醒")
+        def open_events():
+            window.set_compact(False)
+            window.view("events")
+            window.showNormal()
+            window.raise_()
+            window.activateWindow()
+        tray.messageClicked.connect(open_events)
+        tray.show()
+        window.start_reminders(tray)
         if target == "compact":
             window.set_compact(True)
         elif target == "todos":
@@ -2055,6 +2074,9 @@ def main():
     server.listen(name)
     window = MainWindow(start_enabled=not background, initial_preview=not background)
     window.open_page(target)
+    window.agenda.reminderFailed.connect(window.log_message)
+    window.tray.messageClicked.connect(window.open_tray_message)
+    window.agenda.start_reminders(window.tray)
     window.load_samples = LoadSamples(window)
     window.battery_samples = BatterySamples(window)
     monitor = CodexMonitor(window)
