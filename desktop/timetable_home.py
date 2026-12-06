@@ -195,6 +195,10 @@ def draw_agenda(page, rows, now, wide, size):
         text(page, LEFT, 286, "暂无安排", 19)
 
 
+def show_todo_column(todos):
+    return any(not todo["done"] for todo in todos)
+
+
 def draw_todos(page, todos, size, counts=None):
     todos = screen_todos(todos)
     draw = ImageDraw.Draw(page)
@@ -315,8 +319,9 @@ def render_home(status, now, data, size, dark_header, border, show_metrics, todo
         page.paste(ImageOps.invert(page.crop(box).convert("L")).convert("1"), box)
     hero = headline(data, now)
     focus(page, data, now, hero, offline=offline_synced_at is not None)
-    draw_todos(page, todos, size, data.get("todo_counts") if offline_synced_at is None else None)
-    draw_agenda(page, following(data, now.isoformat(timespec="minutes"), hero), now, not todos, size)
+    split = show_todo_column(todos)
+    draw_todos(page, todos if split else (), size, data.get("todo_counts") if offline_synced_at is None else None)
+    draw_agenda(page, following(data, now.isoformat(timespec="minutes"), hero), now, not split, size)
     metrics = show_metrics and offline_synced_at is None
     # The original artwork has full-width meter labels and tracks here.
     draw.rectangle((LEFT, 426 if metrics else 420, RIGHT, 468), fill=1)

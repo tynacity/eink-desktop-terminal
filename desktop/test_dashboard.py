@@ -50,12 +50,16 @@ class DashboardTests(unittest.TestCase):
             return backend.render_dashboard({}, datetime(2026, 12, 5, 10), style="timetable",
                         timetable={"state": "free", "today_count": 0}, todos=items)
         full = render(todos)
-        self.assertEqual((full.getpixel((363, 340)), render([]).getpixel((363, 340))), (0, 1))
+        wide = render([])
+        self.assertEqual((full.getpixel((363, 340)), wide.getpixel((363, 340))), (0, 1))
         counter = (411, 393, 462, 416)
         todos[4]["done"] = True
         self.assertNotEqual(full.crop(counter).tobytes(), render(todos).crop(counter).tobytes())
         todos[3]["done"] = True
         self.assertEqual(render(todos).crop(counter).convert("L").getextrema(), (255, 255))
+        for todo in todos:
+            todo["done"] = True
+        self.assertEqual(render(todos).tobytes(), wide.tobytes())
 
     def test_home_displays_the_unified_pending_count_with_each_layout(self):
         at = datetime(2026, 12, 6, 19, 16)
@@ -70,13 +74,18 @@ class DashboardTests(unittest.TestCase):
         wide = labels([])
         self.assertIn("待办  1", wide)
         self.assertEqual(wide.count("还书"), 1)
-        record["todo_counts"] = {"pending": 1, "total": 2}
-        split = labels([{"text": "带卡", "done": True}])
-        self.assertIn("1", split)
-        self.assertIn("已完成 1/2", split)
+        todos = [{"text": "带卡", "done": False}, {"text": "整理书架", "done": True}]
+        record["todo_counts"] = {"pending": 2, "total": 3}
+        split = labels(todos)
+        self.assertIn("2", split)
+        self.assertIn("已完成 1/3", split)
+        self.assertIn("带卡", split)
         self.assertEqual(split.count("还书"), 1)
-        record.update(agenda_events=[], todo_counts={"pending": 0, "total": 1})
-        self.assertIn("待办  0", labels([]))
+        todos[0]["done"] = True
+        record["todo_counts"]["pending"] = 1
+        self.assertEqual(labels(todos), wide)
+        record.update(agenda_events=[], todo_counts={"pending": 0, "total": 3})
+        self.assertIn("待办  0", labels(todos))
 
     def test_long_text_fits_available_width(self):
         draw = ImageDraw.Draw(Image.new("1", (648, 480), 1))

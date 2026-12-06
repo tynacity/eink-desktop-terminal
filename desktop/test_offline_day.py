@@ -84,6 +84,7 @@ class OfflineDayTests(unittest.TestCase):
             agenda("import", str(seed))
             todo = agenda("todo", "add", "带笔记本")["todos"][0]
             agenda("todo", "done", str(todo["id"]))
+            agenda("todo", "add", "带水杯")
             package = root / "monday.einkday"
             self.assertEqual(export_day(date(2026, 11, 30), package, store)["minutes"], [0, 540, 660])
             store.rename(root / "disconnected")
@@ -92,7 +93,9 @@ class OfflineDayTests(unittest.TestCase):
             self.assertEqual(len({before, during, after}), 3)
             self.assertEqual(during, gap)
             page = Image.frombytes("1", (648, 480), gap)
-            self.assertEqual(page.getpixel((386, 281)), 0)  # Filled checkbox of the saved, completed task.
+            # The saved open task is first and the completed task has a filled box on the second row.
+            self.assertTrue(page.getpixel((386, 281)))
+            self.assertEqual(page.getpixel((386, 324)), 0)
             with self.assertRaisesRegex(ValueError, "只适用于"):
                 simulate(package, datetime(2026, 12, 1, 9, 0))
 

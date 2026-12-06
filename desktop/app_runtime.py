@@ -23,6 +23,7 @@ import main as backend
 from control_commands import OPTIONS
 from offline_transfer import device_action, pending_sync
 from shared_todos import TodoStore
+from timetable_home import show_todo_column
 from agenda.personal import screen_snapshot
 from agenda.timetable import database_path
 from terminal_errors import code_for, notice, tagged
@@ -469,7 +470,7 @@ class FrameWorker(QThread):
                         return
                     self.payload = backend.encode_image(image)
                     if queue:
-                        layout = (port, captured_at.date(), timetable["state"], bool(todos), settings.dark_header,
+                        layout = (port, captured_at.date(), timetable["state"], show_todo_column(todos), settings.dark_header,
                                   settings.dashboard_border, settings.dashboard_font_size, settings.show_metrics)
                         mode, self.payload = queue.plan(self.payload, layout, time.monotonic(), settings.interval)
                         if mode in ("unchanged", "wait_full") or int(time.time() // 60) != self.minute_slot:

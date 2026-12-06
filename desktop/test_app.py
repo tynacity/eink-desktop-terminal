@@ -598,7 +598,8 @@ class DesktopControlTests(unittest.TestCase):
     def test_minute_home_coalesces_edits_and_recovers_a_lost_receipt(self):
         clock = self.stack.enter_context(patch("app.time.time", return_value=1800000017))
         todo = {"text": "第一版", "done": False}
-        self.stack.enter_context(patch("app_runtime.load_timetable", return_value={"state": "free", "todos": [todo]}))
+        other = {"text": "归还图书", "done": False}
+        self.stack.enter_context(patch("app_runtime.load_timetable", return_value={"state": "free", "todos": [todo, other]}))
         render = self.stack.enter_context(patch.object(backend, "render_dashboard", wraps=backend.render_dashboard))
         self.window.settings.refresh = "minute"
         self.window.settings.dashboard_style = "timetable"
@@ -632,7 +633,7 @@ class DesktopControlTests(unittest.TestCase):
         with Image.open(backend.codex_avatar("confirm")) as avatar:
             self.assertEqual(Image.frombytes("1", (648, 480), partial).crop((458, 16, 514, 72)).tobytes(),
                              avatar.convert("1").tobytes())
-        self.assertEqual(render.call_args.kwargs["todos"], [{"text": "最终版", "done": True}])
+        self.assertEqual(render.call_args.kwargs["todos"], [{"text": "最终版", "done": True}, other])
         confirmed = self.state.last_crc32
         monitor.latest = Snapshot("working")
         self.sender.side_effect = backend.FrameUnconfirmedError("lost DONE")
@@ -647,6 +648,40 @@ class DesktopControlTests(unittest.TestCase):
         self.assertEqual(self.sender.call_args.args[2], "minute_full")
         self.assertEqual(self.state.last_codex_state, "working")
         self.assertEqual(self.window.cli_status()["minute_refresh"]["partials"], 0)
+
+    def test_minute_home_expands_and_collapses_on_an_eligible_full_refresh(self):
+        clock = self.stack.enter_context(patch("app.time.time", return_value=1800000017))
+        todo = {"text": "带卡", "done": True}
+        counts = {"pending": 1, "total": 2}
+        snapshot = {"state": "free", "todos": [todo], "todo_counts": counts}
+        self.stack.enter_context(patch("app_runtime.load_timetable", return_value=snapshot))
+        self.window.settings.refresh = "minute"
+        self.window.settings.dashboard_style = "timetable"
+        self.sender.side_effect = lambda *args, on_payload_start, **kw: (on_payload_start() or 2)
+        self.window.start_updates()
+
+        def tick(stamp):
+            clock.return_value = stamp
+            self.window.tick()
+            self.pump_until(lambda: self.window.worker is None)
+
+        def assert_frame(count, divider):
+            self.assertEqual(self.sender.call_count, count)
+            payload, mode = self.sender.call_args.args[1:3]
+            self.assertEqual(mode, "minute_full")
+            page = Image.frombytes("1", (648, 480), payload)
+            self.assertEqual(bool(page.getpixel((363, 340))), not divider)
+
+        tick(1800000060)
+        assert_frame(1, False)
+        for count, stamp, done in ((2, 1800000120, False), (3, 1800000420, True)):
+            todo["done"] = done
+            counts["pending"] = 1 if done else 2
+            tick(stamp)
+            self.assertEqual(self.sender.call_count, count - 1)
+            self.window.minute_queue.full_at -= self.window.settings.interval
+            tick(stamp + 180)
+            assert_frame(count, not done)
 
     def test_pause_during_transmission_waits_for_completion(self):
         started = threading.Event()
