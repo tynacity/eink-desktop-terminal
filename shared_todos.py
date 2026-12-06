@@ -1,6 +1,6 @@
 """Local tasks shared by the agenda and e-paper clients."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 from pathlib import Path
 import sqlite3
@@ -68,18 +68,31 @@ class TodoStore:
             rows.append({"id": uid, "text": text, "done": bool(done)})
         return rows
 
-    def list(self):
+    @contextmanager
+    def snapshot(self):
+        """Read tasks and any dated records on the same SQLite snapshot."""
         try:
             self.path.stat()
         except FileNotFoundError:
-            pass
-        else:
-            with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=0.3)) as db:
-                if self._exists(db):
-                    return self._rows(db)
-        if not self._legacy_rows():
-            return []
-        return self.apply("list")
+            if not self._legacy_rows():
+                yield None, []
+                return
+            self.apply("list")
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=0.3)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            if not self._exists(db):
+                if not self._legacy_rows():
+                    yield db, []
+                    return
+                db.rollback()
+                self.apply("list")
+                db.execute("BEGIN")
+            yield db, self._rows(db)
+
+    def list(self):
+        with self.snapshot() as (_, rows):
+            return rows
 
     def apply(self, operation, *, text=None, uid=None, index=None):
         self.path.parent.mkdir(parents=True, exist_ok=True)

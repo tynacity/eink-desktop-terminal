@@ -1,9 +1,11 @@
 from datetime import datetime
 import unittest
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw, ImageFont
 
 import main as backend
+import timetable_home
 from app_runtime import Settings
 
 
@@ -54,6 +56,27 @@ class DashboardTests(unittest.TestCase):
         self.assertNotEqual(full.crop(counter).tobytes(), render(todos).crop(counter).tobytes())
         todos[3]["done"] = True
         self.assertEqual(render(todos).crop(counter).convert("L").getextrema(), (255, 255))
+
+    def test_home_displays_the_unified_pending_count_with_each_layout(self):
+        at = datetime(2026, 12, 6, 19, 16)
+        event = dict(id=1, kind="deadline", title="还书", start="2026-12-07T18:00", place="", done=False)
+        record = dict(state="free", today_count=0, agenda_events=[event], todo_counts={"pending": 1, "total": 1})
+
+        def labels(todos):
+            with patch.object(timetable_home, "text", wraps=timetable_home.text) as draw:
+                backend.render_dashboard({}, at, style="timetable", timetable=record, todos=todos)
+            return [call.args[3] for call in draw.call_args_list]
+
+        wide = labels([])
+        self.assertIn("待办  1", wide)
+        self.assertEqual(wide.count("还书"), 1)
+        record["todo_counts"] = {"pending": 1, "total": 2}
+        split = labels([{"text": "带卡", "done": True}])
+        self.assertIn("1", split)
+        self.assertIn("已完成 1/2", split)
+        self.assertEqual(split.count("还书"), 1)
+        record.update(agenda_events=[], todo_counts={"pending": 0, "total": 1})
+        self.assertIn("待办  0", labels([]))
 
     def test_long_text_fits_available_width(self):
         draw = ImageDraw.Draw(Image.new("1", (648, 480), 1))

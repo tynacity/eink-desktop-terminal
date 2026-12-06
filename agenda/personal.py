@@ -293,8 +293,12 @@ def event_times(item):
 
 def personal_summary(course_status, events, moment, *, include_agenda=False):
     """Choose a headline and a separate reminder from unfinished personal items."""
+    return _summarize_items(course_status, agenda_items(events, moment), moment, include_agenda)
+
+
+def _summarize_items(course_status, items, moment, include_agenda):
     stamp = local_stamp(moment.isoformat())
-    relevant = [(item, phase(item, stamp)) for item in agenda_items(events, moment)]
+    relevant = [(item, phase(item, stamp)) for item in items]
     relevant = [(item, state) for item, state in relevant if state not in ("done", "past")]
     if not relevant:
         return {}
@@ -327,8 +331,16 @@ def personal_summary(course_status, events, moment, *, include_agenda=False):
     return result
 
 
+def read_checklist(store, moment):
+    with store.snapshot() as (db, todos):
+        events = _read_events(db) if db is not None else []
+    return agenda_items(events, moment), todos
+
+
 def screen_snapshot(path, moment):
     summary = screen_record(read_store(path), moment)
-    events = read_events(path.with_name("events.sqlite3"))
-    return {**summary, **personal_summary(summary, events, moment, include_agenda=True),
-            "todos": screen_todos(TodoStore(path.parent).list())}
+    dated, todos = read_checklist(TodoStore(path.parent), moment)
+    total = len(dated) + len(todos)
+    done = sum(item["done"] for item in dated) + sum(item["done"] for item in todos)
+    return {**summary, **_summarize_items(summary, dated, moment, include_agenda=True),
+            "todo_counts": {"pending": total - done, "total": total}, "todos": screen_todos(todos)}

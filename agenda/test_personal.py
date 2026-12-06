@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from agenda.recurrence import agenda_items
-from personal import claim_reminders, events_on, personal_summary, read_events, screen_snapshot, write_event
+from personal import claim_reminders, events_on, personal_summary, read_checklist, read_events, screen_snapshot, write_event
 from shared_todos import TodoStore
 
 
@@ -34,6 +34,40 @@ class PersonalAgendaTests(unittest.TestCase):
         write_event(self.path, {"start": "2027-01-07 10:00"}, result["id"])
         self.assertEqual(claim_reminders(self.path, now), [])
         self.assertEqual([r["id"] for r in claim_reminders(self.path, now + timedelta(days=1))], [result["id"]])
+
+    def test_home_counts_the_full_checklist_before_selecting_six_screen_rows(self):
+        at = datetime(2026, 12, 6, 19, 16)
+        store = TodoStore(self.path.parent)
+        timetable = self.path.with_name("timetable.sqlite3")
+        deadline = write_event(self.path, {"title": "还书", "kind": "deadline", "start": "2026-12-07 18:00"})
+        view = screen_snapshot(timetable, at)
+        self.assertEqual(view["todo_counts"], {"pending": 1, "total": 1})
+        self.assertEqual(view["todos"], [])
+        self.assertEqual([item["id"] for item in view["agenda_events"]], [deadline["id"]])
+        write_event(self.path, {"done": True}, deadline["id"])
+        self.assertEqual(screen_snapshot(timetable, at)["todo_counts"], {"pending": 0, "total": 1})
+        # A same-name undated task and D1 are separate items. Future D2..D20 do not exist yet.
+        plain, = store.apply("add", text="还书")
+        for number in range(6):
+            store.apply("add", text=f"练习 {number}")
+        store.apply("done", uid=plain["id"])
+        first = write_event(self.path, {"title": "练习", "start": "2026-12-06 09:00", "repeat": "progress", "steps": 20})
+        view = screen_snapshot(timetable, at)
+        self.assertEqual(len(view["todos"]), 6)
+        self.assertEqual(view["todo_counts"], {"pending": 7, "total": 9})
+        write_event(self.path, {"done": True}, first["id"], now=at)
+        self.assertEqual(screen_snapshot(timetable, at)["todo_counts"], {"pending": 7, "total": 10})
+
+    def test_checklist_migrates_legacy_todos_alongside_existing_events_once(self):
+        store = TodoStore(self.path.parent)
+        write_event(self.path, {"title": "取书", "start": "2026-12-07 18:00"})
+        store.legacy = self.path.with_name("settings.json")
+        store.legacy.write_text('{"todos":[{"text":"带卡","done":false}]}', encoding="utf-8")
+        at = datetime(2026, 12, 6, 19, 16)
+        dated, todos = read_checklist(store, at)
+        self.assertEqual([r["title"] for r in dated], ["取书"])
+        self.assertEqual(todos, [{"id": 1, "text": "带卡", "done": False}])
+        self.assertEqual(read_checklist(store, at), (dated, todos))
 
     def test_appointments_across_midnight_and_deadline_at_midnight(self):
         evening = write_event(self.path, {"title": "晚间讨论", "start": "2026-11-30 23:00",

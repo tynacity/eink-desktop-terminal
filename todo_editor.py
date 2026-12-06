@@ -9,8 +9,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QFrame, QHBoxLay
                                QPushButton, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
                                QVBoxLayout, QWidget)
 
-from agenda.personal import read_events, write_event
-from agenda.recurrence import agenda_items
+from agenda.personal import read_checklist, write_event
 from agenda.timetable import campus_now
 from terminal_errors import code_for, notice
 
@@ -169,9 +168,9 @@ class TodoEditor(QWidget):
             self.list.editItem(self.list.currentItem())
 
     def read_rows(self):
-        dated = agenda_items(read_events(self.store.path), campus_now())
+        dated, todos = read_checklist(self.store, campus_now())
         return [{"id": f"event:{item['id']}", "text": item["title"], "done": item["done"], "event": item}
-                for item in dated] + self.store.list()
+                for item in dated] + todos
 
     def showEvent(self, event):
         super().showEvent(event)

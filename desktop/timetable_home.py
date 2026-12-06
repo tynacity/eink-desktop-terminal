@@ -195,14 +195,20 @@ def draw_agenda(page, rows, now, wide, size):
         text(page, LEFT, 286, "暂无安排", 19)
 
 
-def draw_todos(page, todos, size):
+def draw_todos(page, todos, size, counts=None):
     todos = screen_todos(todos)
     draw = ImageDraw.Draw(page)
     if not todos:
         draw.rectangle((354, 237, RIGHT, 408), fill=1)
-        text(page, RIGHT, 253, "待办  0", 18, right=True)
+        pending = counts["pending"] if counts is not None else 0
+        text(page, RIGHT, 253, f"待办  {pending}", 18, right=True)
         return
-    text(page, RIGHT, 253, f"{sum(t['done'] for t in todos)}/{len(todos)}", 18, SEMIBOLD, right=True)
+    if counts is None:
+        text(page, RIGHT, 253, f"{sum(t['done'] for t in todos)}/{len(todos)}", 18, SEMIBOLD, right=True)
+    else:
+        pending, total = counts["pending"], counts["total"]
+        text(page, 439, 253, str(pending), 19, SEMIBOLD, width=65)
+        text(page, RIGHT, 253, f"已完成 {total - pending}/{total}", 16, right=True, width=116)
     remaining = sum(not t["done"] for t in todos[3:])
     for i, item in enumerate(todos[:3]):
         y = 287 + 43 * i
@@ -309,7 +315,7 @@ def render_home(status, now, data, size, dark_header, border, show_metrics, todo
         page.paste(ImageOps.invert(page.crop(box).convert("L")).convert("1"), box)
     hero = headline(data, now)
     focus(page, data, now, hero, offline=offline_synced_at is not None)
-    draw_todos(page, todos, size)
+    draw_todos(page, todos, size, data.get("todo_counts") if offline_synced_at is None else None)
     draw_agenda(page, following(data, now.isoformat(timespec="minutes"), hero), now, not todos, size)
     metrics = show_metrics and offline_synced_at is None
     # The original artwork has full-width meter labels and tracks here.
