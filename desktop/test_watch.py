@@ -103,6 +103,16 @@ class WatchTimingTests(unittest.TestCase):
 
 
 class ConnectionTests(unittest.TestCase):
+    def test_environment_requires_capability_and_two_valid_checksums(self):
+        legacy = MagicMock()
+        self.assertIsNone(main.read_environment(legacy))
+        legacy.write.assert_not_called()
+        for reply in (b"ENV -", b"ENV 6666", b"ENV 6666928000A2", b"ENV 6666938000A3"):
+            with self.subTest(reply=reply):
+                device = MagicMock(sht4x_capable=True)
+                device.readline.return_value = reply
+                self.assertIsNone(main.read_environment(device))
+
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(main, "WATCH_LOCK", Path(directory) / "watcher.lock"))
@@ -159,11 +169,13 @@ class ConnectionTests(unittest.TestCase):
         device = MagicMock()
         device.write.side_effect = len
         device.readline.side_effect = [line.encode() + b"\n" for line in (
-            main.READY, "ERR HEADER", main.READY, main.MINUTE_CAPABILITIES, "SEND 42", f"DONE 42 {crc}")]
+            "SENSOR EINK1 SHT4X", main.READY, "ERR HEADER", main.READY, main.MINUTE_CAPABILITIES,
+            "SEND 42", f"DONE 42 {crc}")]
         with patch.object(main.serial, "Serial", return_value=device), patch.object(main.secrets, "randbits", return_value=42), redirect_stdout(StringIO()):
             main.send_frame("COM3", frame, "minute_partial", previous_crc=0x12345678)
         headers = [args[0] for args, _ in device.write.call_args_list if args[0].startswith(b"MPART ")]
         self.assertEqual(headers, [f"MPART 42 38880 {crc} 12345678\n".encode()])
+        self.assertNotIn(b"ENV?\n", [args[0] for args, _ in device.write.call_args_list])
 
     def test_legacy_firmware_rejects_minute_mode_before_any_frame(self):
         device = MagicMock()

@@ -1044,6 +1044,7 @@ class MainWindow(QMainWindow):
                                  owns_transport=self.transport_lock is not None)
         self.check_ejected_port(result["port"])
         result.update(self.schedule_status())
+        result["last_environment"] = self.refresh_state.last_environment
         if self.battery_samples is not None:
             result["batteries"] = self.battery_samples.latest
         if self.removal:

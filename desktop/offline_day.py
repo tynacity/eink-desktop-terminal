@@ -49,7 +49,7 @@ def export_day(day, destination, data_dir=None):
                     raise ValueError("导出过程中课表或待办已更新，请重新导出。")
                 # Pages change at lesson boundaries. Personal events have their own schedule.
                 courses = {k: v for k, v in record.items() if k not in ("agenda_events", "featured_event", "event_note")}
-                page = render_home({}, stamp, courses, 22, False, True, False, first.get("todos", []),
+                page = render_home({}, stamp, courses, 22, False, False, False, first.get("todos", []),
                                    None, "", offline_synced_at=synced)
                 archive.writestr(f"{minute:04d}.bin", page.tobytes())
             archive.writestr("manifest.json", json.dumps(manifest))

@@ -23,7 +23,7 @@ import main as backend
 from control_commands import OPTIONS
 from offline_transfer import device_action, pending_sync
 from shared_todos import TodoStore
-from timetable_home import show_todo_column
+from timetable_home import draw_environment, show_todo_column
 from agenda.personal import screen_snapshot
 from agenda.timetable import database_path
 from terminal_errors import code_for, notice, tagged
@@ -154,6 +154,7 @@ class RefreshState:
         self.last_confirmed = ""
         self.last_crc32 = None
         self.last_codex_state = None
+        self.last_environment = None
         self.last_elapsed = 0.0
         self.warning = ""
         try:
@@ -426,6 +427,8 @@ class FrameWorker(QThread):
                                    else datetime.now(zone))
                     timetable = None
                     if settings.dashboard_style == "timetable":
+                        if not self.send:
+                            status["environment"] = self.refresh_state.last_environment
                         if self.battery_samples is not None:
                             if not self.send and self.battery_samples.isRunning():
                                 self.battery_samples.wait(12000)
@@ -480,8 +483,21 @@ class FrameWorker(QThread):
                         if mode == "minute_partial":
                             transport_options["previous_crc"] = zlib.crc32(queue.frame)
                         transport_options["before_header"] = self.check_minute_slot
-                backend.save_preview(self.payload, DRAFT_FILE)
-                self.prepared.emit(self.payload, status)
+                def prepare(environment=None):
+                    if environment is not None:
+                        status["environment"] = environment
+                        draw_environment(image, environment, settings.dark_header)
+                        self.payload = backend.encode_image(image)
+                    backend.save_preview(self.payload, DRAFT_FILE)
+                    self.prepared.emit(self.payload, status)
+                    return self.payload
+
+                # Full home frames get a reading on the same connection, after the cooldown check.
+                if (self.send and status is not None and settings.dashboard_style == "timetable"
+                        and mode in ("full", "minute_full") and not self.isInterruptionRequested()):
+                    transport_options["prepare_full"] = prepare
+                else:
+                    prepare()
                 if not self.send or self.isInterruptionRequested():
                     self.result.emit("preview", "预览已生成，尚未发送到墨水屏。", 0)
                     return
@@ -497,6 +513,8 @@ class FrameWorker(QThread):
                     if self.system_interrupted.is_set():
                         raise backend.FrameUnconfirmedError("系统中断期间的刷新不标记为成功。")
                     message = f"{port} 刷新完成 · {elapsed:.2f} 秒"
+                    if mode != "minute_partial":
+                        self.refresh_state.last_environment = status.get("environment") if status else None
                     if queue:
                         queue.confirm(mode, self.payload, layout, time.monotonic())
                         if mode == "minute_full" and cycle is not None:

@@ -313,7 +313,9 @@ def handshake(device):
             device.write(b"\nHELLO\n")
             next_hello = time.monotonic() + 0.5
         line = device.readline().decode("ascii", errors="replace").strip()
-        if line == "OFFLINE EINK1 LINK1":
+        if line == "SENSOR EINK1 SHT4X":
+            device.sht4x_capable = True
+        elif line == "OFFLINE EINK1 LINK1":
             device.link_capable = True
         elif line == "OFFLINE EINK1 TERM1":
             device.term_capable = True
@@ -327,6 +329,34 @@ def handshake(device):
         if line.startswith("READY "):
             raise tagged(RuntimeError(f"Incompatible firmware: {line}"), "EPD-002")
     raise tagged(TimeoutError("No EINK1 handshake. Check the port, baud rate and receiver firmware."), "EPD-001")
+
+
+def read_environment(device):
+    """One optional SHT4x conversion, with the two original CRC-8 bytes."""
+    if getattr(device, "sht4x_capable", False) is not True:
+        return None
+    device.write(b"ENV?\n")
+    deadline = time.monotonic() + 0.5
+    while time.monotonic() < deadline:
+        line = device.readline().strip()
+        if not line.startswith(b"ENV "):
+            continue
+        if not re.fullmatch(rb"ENV [0-9A-Fa-f]{12}", line):
+            return None
+        data = bytes.fromhex(line[4:].decode("ascii"))
+        for hi, lo, checksum in (data[:3], data[3:]):
+            crc = 0xFF
+            for byte in (hi, lo):
+                crc ^= byte
+                for _ in range(8):
+                    crc = ((crc << 1) ^ (0x31 if crc & 0x80 else 0)) & 0xFF
+            if crc != checksum:
+                print("温湿度校验失败，本次留空。", flush=True)
+                return None
+        temperature = -45 + 175 * int.from_bytes(data[:2], "big") / 65535
+        humidity = -6 + 125 * int.from_bytes(data[3:5], "big") / 65535
+        return {"temperature_c": round(temperature, 1), "humidity_pct": round(max(0, min(100, humidity))),
+                "measured_at": datetime.now().astimezone().isoformat(timespec="seconds")}
 
 
 def day_response(device, prefix, timeout=12):
@@ -396,7 +426,7 @@ def sleep_display(port_name, baudrate):
 
 
 def send_frame(port_name, payload, refresh="full", baudrate=BAUDRATE, on_payload_start=None,
-               should_abort=None, previous_crc=None, before_header=None, follow_home=False):
+               should_abort=None, previous_crc=None, before_header=None, follow_home=False, prepare_full=None):
     if len(payload) != FRAME_BYTES:
         raise ValueError(f"Expected {FRAME_BYTES} payload bytes.")
     if refresh not in REFRESH_COMMANDS:
@@ -404,7 +434,6 @@ def send_frame(port_name, payload, refresh="full", baudrate=BAUDRATE, on_payload
     suffix = f" {previous_crc:08X}" if refresh == "minute_partial" else ""
     require_transfers_enabled()
     frame_id = secrets.randbits(32)
-    crc = zlib.crc32(payload)
     device = serial_device(port_name, baudrate)
     payload_started = False
     try:
@@ -432,6 +461,12 @@ def send_frame(port_name, payload, refresh="full", baudrate=BAUDRATE, on_payload
             wait_for_line(device, CAPABILITIES, 3)
         command = REFRESH_COMMANDS[refresh]
         require_transfers_enabled()
+        if prepare_full is not None and refresh in ("full", "minute_full"):
+            payload = prepare_full(read_environment(device))
+            if len(payload) != FRAME_BYTES:
+                raise ValueError(f"Expected {FRAME_BYTES} payload bytes.")
+            require_transfers_enabled()
+        crc = zlib.crc32(payload)
         if before_header is not None:
             before_header()
         device.write(f"{command} {frame_id} {len(payload)} {crc:08X}{suffix}\n".encode("ascii"))

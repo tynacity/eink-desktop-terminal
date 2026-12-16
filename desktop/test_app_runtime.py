@@ -3,12 +3,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+import zlib
 
 from PIL import Image
 
 import main as backend
 from app_runtime import FrameWorker, LoadSamples, RefreshState, Settings
+from minute_refresh import MinuteQueue
 
 
 class DesktopRuntimeTests(unittest.TestCase):
@@ -36,6 +38,48 @@ class DesktopRuntimeTests(unittest.TestCase):
         self.settings.interval = 179
         with self.assertRaises(ValueError):
             self.settings.save(path)
+
+    def test_sensor_full_frame_matches_serial_crc_and_local_preview(self):
+        self.settings = Settings(dashboard_style="timetable", refresh="minute", show_metrics=False, dark_header=True)
+        self.enterContext(patch("app_runtime.time.time", return_value=1800000060))
+        self.enterContext(patch.object(backend, "collect_status", side_effect=lambda: {"cpu": 1}))
+        self.enterContext(patch("app_runtime.load_timetable", return_value={"state": "free", "todos": []}))
+        self.enterContext(patch.object(backend, "resolve_port", return_value="COM9"))
+        self.enterContext(patch.object(backend, "WATCH_LOCK", self.folder / "watcher.lock"))
+        device = MagicMock()
+        self.enterContext(patch.object(backend, "serial_device", return_value=device))
+        lines = [b"SENSOR EINK1 SHT4X", backend.READY.encode(), backend.MINUTE_CAPABILITIES.encode(),
+                 b"ENV 6666938000A2"]
+        device.write.side_effect = len
+
+        def receive():
+            if lines:
+                return lines.pop(0)
+            writes = [args[0] for args, _ in device.write.call_args_list]
+            header = next(i for i, packet in enumerate(writes) if packet.startswith(b"MBASE "))
+            token = writes[header].split()[1]
+            frame = b"".join(writes[header+1:])
+            if not frame:
+                return b"SEND " + token
+            return b"DONE " + token + b" " + f"{zlib.crc32(frame):08X}".encode()
+
+        device.readline.side_effect = receive
+        worker, results = self.worker()
+        worker.minute_queue = MinuteQueue(time.time())
+        worker.minute_slot = worker.minute_queue.slot
+        worker.run()
+        self.assertEqual(results[0][0], "confirmed", results)
+        sample = self.state.last_environment
+        self.assertEqual((sample["temperature_c"], sample["humidity_pct"]), (25.0, 57))
+        self.assertEqual(self.state.last_crc32, f"{zlib.crc32(worker.payload):08X}")
+        self.assertEqual(worker.minute_queue.frame, worker.payload)
+        preview, _ = self.worker(send=False)
+        preview.run()
+        self.assertEqual([args[0] for args, _ in device.write.call_args_list].count(b"ENV?\n"), 1)
+        def header(frame):
+            return Image.frombytes("1", (648, 480), frame).crop((352, 16, 448, 72)).convert("L")
+        self.assertEqual(header(worker.payload).getextrema(), (0, 255))
+        self.assertEqual(header(worker.payload).tobytes(), header(preview.payload).tobytes())
 
     def test_footer_uses_valid_samples_in_the_current_refresh_interval(self):
         samples = LoadSamples()

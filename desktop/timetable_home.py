@@ -8,7 +8,7 @@ from shared_todos import screen_todos
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from minute_refresh import BATTERY_AREA
+from minute_refresh import BATTERY_AREA, ENVIRONMENT_AREA
 
 
 BASE = Path(__file__).with_name("home-base-648x480.png")
@@ -284,6 +284,24 @@ def draw_batteries(page, batteries):
             draw.line(slash, fill=0, width=2)
 
 
+def draw_environment(page, reading, dark_header=False):
+    left, top, _, _ = ENVIRONMENT_AREA
+    x, y = left + 12, top + 14
+    ink = int(dark_header)
+    draw = ImageDraw.Draw(page)
+    # Thermometer and drop remain legible in one bit, including the reversed header.
+    draw.rounded_rectangle((x - 3, y - 10, x + 3, y + 4), radius=3, outline=ink, width=2)
+    draw.ellipse((x - 5, y, x + 5, y + 10), fill=1 - ink, outline=ink, width=2)
+    draw.line((x, y - 4, x, y + 5), fill=ink, width=2)
+    draw.ellipse((x - 2, y + 3, x + 2, y + 7), fill=ink)
+    text(page, x + 14, y, f"{reading['temperature_c']:.1f}°C", 19, SEMIBOLD, white=dark_header)
+    y += 27
+    draw.line((x - 6, y, x, y - 8, x + 6, y), fill=ink, width=2)
+    draw.line((x, y - 9, x, y - 6), fill=ink)
+    draw.arc((x - 7, y - 5, x + 7, y + 9), 340, 560, fill=ink, width=2)
+    text(page, x + 14, y, f"{reading['humidity_pct']}%", 19, SEMIBOLD, white=dark_header)
+
+
 def render_home(status, now, data, size, dark_header, border, show_metrics, todos, avatar_path, agent_label,
                 *, offline_synced_at=None):
     with Image.open(BASE) as template:
@@ -304,6 +322,8 @@ def render_home(status, now, data, size, dark_header, border, show_metrics, todo
         text(page, LEFT, 44, now.strftime("%H:%M"), 60, NUMBERS)
         text(page, 220, 30, f"{now.month}月{now.day}日", 24, BOLD)
         text(page, 220, 57, weekday, 17)
+        if status.get("environment"):
+            draw_environment(page, status["environment"])
     if offline_synced_at is None and avatar_path:
         with Image.open(avatar_path) as avatar:
             page.paste(avatar, (458, 16))

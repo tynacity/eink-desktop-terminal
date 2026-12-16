@@ -4,6 +4,7 @@ ROW_BYTES = 648 // 8
 FOOTER = 421 * ROW_BYTES
 # Exclusive bounds on byte boundaries. Only the battery rings can change in the footer during a partial.
 BATTERY_AREA = (544, 432, 624, 464)
+ENVIRONMENT_AREA = (352, 16, 448, 72)
 MAX_CHANGED_PIXELS = 648 * 480 * 4 // 100
 
 
@@ -28,10 +29,11 @@ class MinuteQueue:
             return "minute_full", candidate
         if self.partials < 5 and layout == self.layout:
             frozen = bytearray(candidate[:FOOTER] + self.frame[FOOTER:])
-            left, top, right, bottom = BATTERY_AREA
-            for row in range(top, bottom):
-                start, end = row * ROW_BYTES + left // 8, row * ROW_BYTES + right // 8
-                frozen[start:end] = candidate[start:end]
+            # Battery rings follow the minute. The header sensor follows the full frame.
+            for (left, top, right, bottom), source in ((BATTERY_AREA, candidate), (ENVIRONMENT_AREA, self.frame)):
+                for row in range(top, bottom):
+                    start, end = row * ROW_BYTES + left // 8, row * ROW_BYTES + right // 8
+                    frozen[start:end] = source[start:end]
             frozen = bytes(frozen)
             if frozen == self.frame:
                 return "unchanged", None

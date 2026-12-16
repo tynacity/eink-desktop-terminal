@@ -203,7 +203,6 @@ void render(const View &v, uint32_t stamp, const TermScene &s, Canvas &p) {
     char b[96], a[12], z[12];
     unsigned m, d;
     monthDay(s.day, m, d);
-    p.box(6, 6, 636, 468);
     p.rect(24, 84, 600, 2);
     p.rect(24, 223, 600, 1);
     p.rect(24, 422, 600, 2);

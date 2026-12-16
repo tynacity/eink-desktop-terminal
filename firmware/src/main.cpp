@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <SPI.h>
+#include <Wire.h>
 #include <cerrno>
 #include <cctype>
 #include <cstdlib>
@@ -38,11 +39,30 @@ static void sleepPartial() {
 }
 
 static void announceReady() {
+    Serial.println("SENSOR EINK1 SHT4X");
     Serial.println("OFFLINE EINK1 LINK1");
     Serial.println("OFFLINE EINK1 TERM1");
     Serial.println("OFFLINE EINK1 DAY1");
     Serial.printf("READY EINK1 %d %d %u\n", EPD_WIDTH, EPD_HEIGHT,
                   static_cast<unsigned>(kFrameBytes));
+}
+
+// Preserve both sensor checksums over USB. No I2C traffic until explicitly requested.
+static bool readEnvironment(uint8_t (&sample)[6]) {
+    static bool started = false;
+    if (!started) {
+        if (!Wire.begin(21, 22, 100000)) return false;
+        Wire.setTimeOut(25);
+        started = true;
+    }
+    constexpr uint8_t address = 0x44;
+    Wire.beginTransmission(address);
+    Wire.write(0xFD);  // High precision, no heater.
+    if (Wire.endTransmission() != 0) return false;
+    delay(12);
+    if (Wire.requestFrom(address, sizeof(sample), true) != sizeof(sample)) return false;
+    for (auto &byte : sample) byte = Wire.read();
+    return true;
 }
 
 static void drawOfflineFull() {
@@ -227,6 +247,17 @@ static void handleCommand() {
     }
     if (strcmp(command, "CAPS") == 0) {
         Serial.println("CAPS EINK1 FAST BASE PART SLEEP");
+        return;
+    }
+    if (strcmp(command, "ENV?") == 0) {
+        uint8_t sample[6];
+        if (readEnvironment(sample)) {
+            Serial.print("ENV ");
+            for (auto byte : sample) Serial.printf("%02X", static_cast<unsigned>(byte));
+            Serial.println();
+        } else {
+            Serial.println("ENV -");
+        }
         return;
     }
     if (strcmp(command, "SLEEP") == 0) {
