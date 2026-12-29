@@ -10,6 +10,14 @@ from app_runtime import Settings
 
 
 class DashboardTests(unittest.TestCase):
+    def test_end_date_uses_chinese_glyphs_even_when_it_starts_with_digits(self):
+        page = backend.render_dashboard({}, datetime(2026, 11, 30), style="timetable",
+                                        timetable={"state": "ended", "end_date": "2026-11-29"})
+        caption = page.crop((24, 186, 274, 218))
+        expected = Image.new("1", caption.size, 1)
+        timetable_home.text(expected, 0, 16, "11 月 29 日结课", 23, timetable_home.REGULAR)
+        self.assertEqual(caption.tobytes(), expected.tobytes())
+
     def test_pre_term_header_does_not_claim_the_upcoming_week_is_current(self):
         record = dict(state="unrecorded", week=15, week_start="2026-11-30",
                       week_end="2026-12-06", today_count=0, lessons=[])

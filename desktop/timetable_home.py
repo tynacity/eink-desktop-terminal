@@ -141,7 +141,8 @@ def focus(page, data, now, item, *, offline=False):
     right = text(page, RIGHT, 114, relative, 19, right=True)
     text(page, edge + 14, 114, detail, 18, width=right - edge - 25)
     text(page, LEFT, 160, title, 44, BOLD, width=600)
-    edge = text(page, LEFT, 202, when, 23, SEMIBOLD if when[:1].isdigit() else REGULAR)
+    # Only scheduled items have a clock time here. A Chinese date can also start with digits.
+    edge = text(page, LEFT, 202, when, 23, SEMIBOLD if item else REGULAR)
     if place:
         draw.line((edge + 15, 194, edge + 15, 210), fill=0)
         text(page, edge + 31, 202, place, 22, width=RIGHT - edge - 30)
