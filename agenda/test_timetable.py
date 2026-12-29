@@ -21,6 +21,18 @@ def sample():
 
 
 class TimetableTests(unittest.TestCase):
+    def test_vacation_countdown_uses_campus_dates_after_term_only(self):
+        doc = sample()
+        self.assertNotIn("days_until_vacation", screen_record(Timetable(doc), datetime(2026, 12, 28)))
+        doc["term"]["vacation_start"] = "2027-01-03"
+        table = Timetable(doc)
+        for stamp, days in [("2026-12-27T23:59", None), ("2026-12-28T00:00", 6),
+                            ("2026-12-31T15:59Z", 3), ("2026-12-31T16:00Z", 2),
+                            ("2027-01-02T23:59", 1), ("2027-01-03T00:00", 0), ("2027-01-04T00:00", None)]:
+            with self.subTest(stamp=stamp):
+                result = screen_record(table, datetime.fromisoformat(stamp))
+                self.assertEqual(result.get("days_until_vacation"), days)
+
     def test_screen_uses_confirmed_weeks_and_single_occurrence_adjustments(self):
         doc = sample()
         doc["changes"] = {"2026-12-01/am": {"date": "2026-12-02", "room": "C"},

@@ -134,14 +134,14 @@ def focus(page, data, now, item, *, offline=False):
             if week:
                 done = sum((s["date"], s["end"]) <= (today, now.strftime("%H:%M")) for s in week)
                 when = f"本周已上 {done}/{len(week)} 次课"
-        elif state == "ended" and data.get("end_date"):
-            end_date = date.fromisoformat(data["end_date"])
-            when = f"{end_date.month} 月 {end_date.day} 日结课"
+        elif state == "ended" and data.get("days_until_vacation") is not None:
+            days = data["days_until_vacation"]
+            when = f"还有 {days} 天放假" if days else "今天放假"
     edge = text(page, 38, 114, intro, 20, BOLD)
     right = text(page, RIGHT, 114, relative, 19, right=True)
     text(page, edge + 14, 114, detail, 18, width=right - edge - 25)
     text(page, LEFT, 160, title, 44, BOLD, width=600)
-    # Only scheduled items have a clock time here. A Chinese date can also start with digits.
+    # Only scheduled items have a clock time here. Other captions need Chinese glyphs.
     edge = text(page, LEFT, 202, when, 23, SEMIBOLD if item else REGULAR)
     if place:
         draw.line((edge + 15, 194, edge + 15, 210), fill=0)

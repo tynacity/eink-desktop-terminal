@@ -10,13 +10,17 @@ from app_runtime import Settings
 
 
 class DashboardTests(unittest.TestCase):
-    def test_end_date_uses_chinese_glyphs_even_when_it_starts_with_digits(self):
-        page = backend.render_dashboard({}, datetime(2026, 11, 30), style="timetable",
-                                        timetable={"state": "ended", "end_date": "2026-11-29"})
-        caption = page.crop((24, 186, 274, 218))
-        expected = Image.new("1", caption.size, 1)
-        timetable_home.text(expected, 0, 16, "11 月 29 日结课", 23, timetable_home.REGULAR)
-        self.assertEqual(caption.tobytes(), expected.tobytes())
+    def test_ended_term_caption_shows_only_the_vacation_countdown(self):
+        for days, label in [(12, "还有 12 天放假"), (1, "还有 1 天放假"), (0, "今天放假"), (None, "")]:
+            with self.subTest(days=days):
+                record = {"state": "ended", "end_date": "2026-11-29"}
+                if days is not None:
+                    record["days_until_vacation"] = days
+                page = backend.render_dashboard({}, datetime(2026, 11, 30), style="timetable", timetable=record)
+                caption = page.crop((24, 186, 274, 218))
+                expected = Image.new("1", caption.size, 1)
+                timetable_home.text(expected, 0, 16, label, 23, timetable_home.REGULAR)
+                self.assertEqual(caption.tobytes(), expected.tobytes())
 
     def test_pre_term_header_does_not_claim_the_upcoming_week_is_current(self):
         record = dict(state="unrecorded", week=15, week_start="2026-11-30",

@@ -85,6 +85,7 @@ class Timetable:
         if self.start_date.weekday() != 0:
             raise ValueError("录入范围须从周一开始")
         self.end_date = self.start_date + timedelta(weeks=self.last_week - self.first_week + 1, days=-1)
+        self.vacation_start = parse_date(term["vacation_start"]) if "vacation_start" in term else None
         self.periods = []
         for pair in doc["periods"]:
             if not isinstance(pair, list) or len(pair) != 2:
@@ -293,6 +294,8 @@ def screen_record(table, moment):
         moment = moment.astimezone(CAMPUS_TIME)
     day = moment.date()
     status = table.status(moment)
+    if status["state"] == "ended" and table.vacation_start and day <= table.vacation_start:
+        status["days_until_vacation"] = (table.vacation_start - day).days
     anchor = max(day, table.start_date)
     monday = anchor - timedelta(days=anchor.weekday())
     sunday = monday + timedelta(days=6)
