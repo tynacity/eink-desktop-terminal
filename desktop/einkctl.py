@@ -22,7 +22,9 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from shiboken6 import isValid
 
 import main as backend
+import peripheral_battery as battery
 from app_runtime import DATA_DIR, DRAFT_FILE, LOG_FILE, FrameWorker, RefreshState, Settings, recent_uploads, remember_upload
+from app_runtime import write_json
 from control_commands import OPTIONS, add_controls, image_options, settings_record, todo_reply
 from shared_todos import TodoStore
 from image_processing import image_frame, load_image
@@ -420,8 +422,48 @@ def save_export(frame, destination):
     return {"status": "ok", "output": str(path), "crc32": f"{zlib.crc32(frame):08X}"}
 
 
+def configure_peripherals(args):
+    if args.operation == "list":
+        profiles = battery.load_profiles()
+        devices = [{"kind": kind, "usb_id": d["usb_id"], "product": d["product"]}
+                   for kind in battery.INTERFACES for d in battery.candidates(kind)]
+        return {"status": "ok", "enabled": sorted(profiles), "candidates": devices}
+
+    path = battery.PROFILE_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(path) + ".lock")
+    if not lock.tryLock(1000):
+        if lock.error() != QLockFile.LockError.LockFailedError:
+            raise OSError("无法锁定外设配置。")
+        return {"status": "busy", "message": "正在保存外设设置，请稍后重试。"}
+    try:
+        profiles = battery.load_profiles()
+        if args.operation == "enable":
+            matches = battery.candidates(args.kind, args.usb_id)
+            if len(matches) != 1:
+                return {"status": "invalid_request", "code": "INPUT-001",
+                        "message": "请确认只连接了一个与所选类型和 USB 编号匹配的接收器。"}
+            selected = matches[0]
+            profiles[args.kind] = {"usb_id": selected["usb_id"], "product": selected["product"]}
+        else:
+            profiles.pop(args.kind, None)
+        write_json(path, profiles)
+        return {"status": "ok", "enabled": sorted(profiles)}
+    finally:
+        lock.unlock()
+
+
 def run_command(args):
     name = args.command
+    if name == "peripherals":
+        try:
+            return configure_peripherals(args)
+        except OSError:
+            return {"status": "not_sent", "code": "STORE-005",
+                    "message": "无法访问本机外设配置或接收器，请检查文件权限和设备连接。"}
+        except (ValueError, RecursionError):
+            return {"status": "invalid_request", "code": "INPUT-001",
+                    "message": "请检查本机外设配置和 USB 编号的格式。"}
     if name == "offline":
         try:
             if args.operation == "export":
@@ -525,6 +567,14 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("errors", help="查询错误码").add_argument("code", nargs="?")
     commands.add_parser("status", help="Report port, availability, cooldown and last confirmed frame")
+    peripherals = commands.add_parser("peripherals", help="在本机选择要读取电量的接收器")
+    actions = peripherals.add_subparsers(dest="operation", required=True)
+    actions.add_parser("list", help="查看符合接口条件的候选设备及名称")
+    enable = actions.add_parser("enable", help="仅为已确认兼容的接收器开启电量读取")
+    enable.add_argument("kind", choices=battery.INTERFACES)
+    enable.add_argument("usb_id", metavar="VID:PID", help="列表中对应的 USB 编号")
+    disable = actions.add_parser("disable", help="移除本机配置，停止读取该类设备")
+    disable.add_argument("kind", choices=battery.INTERFACES)
     offline = commands.add_parser("offline", help="同步、预览和显示离线课表")
     modes = offline.add_subparsers(dest="operation", required=True)
     modes.add_parser("install", help="将课表保存到设备").add_argument("package", type=Path)

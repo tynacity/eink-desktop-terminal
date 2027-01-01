@@ -1,8 +1,11 @@
-"""Battery telemetry for the A7-family USB receiver and iKF-V11 Max."""
+"""Opt-in battery telemetry for locally selected USB receivers."""
 
 import asyncio
 from datetime import datetime
-from fnmatch import fnmatchcase
+import json
+import os
+from pathlib import Path
+import re
 import secrets
 import time
 
@@ -12,22 +15,66 @@ import hid
 from PySide6.QtCore import QThread
 
 
-IKF_SERVICE = "000000fe-0000-1000-8000-00805f9b34fb"
-IKF_COMMAND = "000000f1-0000-1000-8000-00805f9b34fb"
-IKF_NOTIFY = "000000f2-0000-1000-8000-00805f9b34fb"
+HEADSET_SERVICE = "000000fe-0000-1000-8000-00805f9b34fb"
+HEADSET_COMMAND = "000000f1-0000-1000-8000-00805f9b34fb"
+HEADSET_NOTIFY = "000000f2-0000-1000-8000-00805f9b34fb"
+INTERFACES = {"mouse": (2, 0xff01, 1), "headset": (3, 0xff02, 2)}
+PROFILE_FILE = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share") / (
+    "EInkDesktopTerminalCommunity/peripherals.json")
 
 
-def receiver(vid, pid, interface, page, usage, product):
+def usb_ids(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}", value):
+        raise ValueError("请使用列表中的 USB 编号。")
+    vid, pid = (int(part, 16) for part in value.split(":"))
+    if not vid or not pid:  # Zero is a wildcard in hid.enumerate.
+        raise ValueError("USB 编号不能含有全零字段。")
+    return vid, pid
+
+
+def load_profiles():
     try:
-        matches = [d for d in hid.enumerate(vid, pid)
-                   if (d["interface_number"], d["usage_page"], d["usage"]) == (interface, page, usage)
-                   and fnmatchcase((d["product_string"] or "").casefold(), product)]
+        profiles = json.loads(PROFILE_FILE.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(profiles, dict):
+        raise ValueError("外设配置格式有误。")
+    for kind, entry in profiles.items():
+        if (kind not in INTERFACES or not isinstance(entry, dict) or set(entry) != {"usb_id", "product"}
+                or not isinstance(entry["product"], str) or not entry["product"].strip()):
+            raise ValueError("外设配置格式有误。")
+        usb_ids(entry["usb_id"])
+    return profiles
+
+
+def candidates(kind, usb_id=None):
+    """Enumerate interface descriptors only. Never open a receiver during setup."""
+    vid, pid = usb_ids(usb_id) if usb_id is not None else (0, 0)
+    matches = []
+    for d in hid.enumerate(vid, pid):
+        if (d.get("interface_number"), d.get("usage_page"), d.get("usage")) != INTERFACES[kind]:
+            continue
+        pair = d.get("vendor_id"), d.get("product_id")
+        name = d.get("product_string")
+        if (not all(pair) or (usb_id is not None and pair != (vid, pid)) or not d.get("path")
+                or not isinstance(name, str) or not name.strip()):
+            continue
+        matches.append({"usb_id": "%04x:%04x" % pair, "product": name, "path": d["path"]})
+    return matches
+
+
+def receiver(kind, profile):
+    if not profile:
+        return None
+    try:
+        matches = [d for d in candidates(kind, profile["usb_id"])
+                   if d["product"].casefold() == profile["product"].casefold()]
     except (OSError, ValueError):
         return None
     return matches[0] if len(matches) == 1 else None
 
 
-def mchose_level(packet):
+def mouse_level(packet, receiver_vendor):
     if len(packet) < 13 or packet[0] not in (0x11, 0x12) or packet[1] not in (0x06, 0xf9):
         return None
     mask = 0xff if packet[1] == 0xf9 else 0
@@ -35,12 +82,12 @@ def mchose_level(packet):
     # An idle receiver can echo the command or return an empty device identity.
     vendor = int.from_bytes(status[:2], "little")
     model = int.from_bytes(status[2:4], "little")
-    if vendor in (0x5253, 0x3837) and 0 < model < 0xffff and status[9] <= 100 and status[10] in (0, 1):
+    if vendor in (receiver_vendor, 0x3837) and 0 < model < 0xffff and status[9] <= 100 and status[10] in (0, 1):
         return status[9]
     return None
 
 
-def read_mouse(path):
+def read_mouse(path, receiver_vendor):
     device = hid.device()
     try:
         device.open_path(path)
@@ -52,7 +99,7 @@ def read_mouse(path):
                     break
                 time.sleep(0.12)
                 try:
-                    percent = mchose_level(device.get_feature_report(report, size))
+                    percent = mouse_level(device.get_feature_report(report, size), receiver_vendor)
                 except (OSError, ValueError):
                     continue
                 if percent is not None:
@@ -64,7 +111,7 @@ def read_mouse(path):
     return None
 
 
-def ikf_level(packet, sequence):
+def headset_level(packet, sequence):
     if (len(packet) >= 6 and packet[0] == 0xff and packet[1] == sequence
             and len(packet) == packet[2] + 4 and packet[3] == 0x0c
             and packet[-1] == 0xaa and packet[4] <= 100):
@@ -72,11 +119,12 @@ def ikf_level(packet, sequence):
     return None
 
 
-async def read_headset():
+async def read_headset(product):
     matches = {}
+    expected_name = (product + "-App").casefold()
 
     def discover(device, advertisement):
-        if ((advertisement.local_name or "").casefold() == "ikf-v11 max-app"
+        if ((advertisement.local_name or "").casefold() == expected_name
                 and 0xcc12 in advertisement.manufacturer_data):
             matches[device.address] = device
 
@@ -86,18 +134,18 @@ async def read_headset():
         return None
 
     async with BleakClient(next(iter(matches.values())), timeout=5, pair=False) as client:
-        service = client.services.get_service(IKF_SERVICE)
+        service = client.services.get_service(HEADSET_SERVICE)
         if service is None:
             return None
-        command = service.get_characteristic(IKF_COMMAND)
-        notify = service.get_characteristic(IKF_NOTIFY)
+        command = service.get_characteristic(HEADSET_COMMAND)
+        notify = service.get_characteristic(HEADSET_NOTIFY)
         if not command or not notify or "write" not in command.properties or "notify" not in notify.properties:
             return None
         sequence = secrets.randbelow(255) + 1
         reply = asyncio.get_running_loop().create_future()
 
         def receive(_, packet):
-            percent = ikf_level(packet, sequence)
+            percent = headset_level(packet, sequence)
             if percent is not None and not reply.done():
                 reply.set_result(percent)
 
@@ -115,6 +163,7 @@ class BatterySamples(QThread):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.latest = None
+        self.profiles = {}
         self.next_sample = 0
         self.headset_path = None
         self.next_headset = 0
@@ -129,11 +178,19 @@ class BatterySamples(QThread):
 
     def run(self):
         now = time.monotonic()
+        try:
+            profiles = load_profiles()
+        except (OSError, ValueError, RecursionError):
+            profiles = {}
+        if profiles != self.profiles:
+            self.profiles = profiles
+            self.mouse_path = self.headset_path = None
+            self.mouse_seen = self.next_headset = 0
         previous = self.latest or {}
         snapshot = {}
-        mouse = receiver(0x5253, 0x1020, 2, 0xff01, 1, "mchose *")
+        mouse = receiver("mouse", profiles.get("mouse"))
         if mouse:
-            level = read_mouse(mouse["path"])
+            level = read_mouse(mouse["path"], usb_ids(mouse["usb_id"])[0])
             old = previous.get("mouse", {})
             if level is not None:
                 self.mouse_seen = now
@@ -141,24 +198,24 @@ class BatterySamples(QThread):
                     and now - self.mouse_seen < 600):
                 snapshot["mouse"] = {**old, "last_known": True}
             else:
-                snapshot["mouse"] = self.reading(mouse, level)
+                snapshot["mouse"] = self.reading("mouse", level)
         self.mouse_path = mouse["path"] if mouse else None
 
-        headset = receiver(0x0d8c, 0x0334, 3, 0xff02, 2, "ikf-v11 max")
+        headset = receiver("headset", profiles.get("headset"))
         if headset:
             if self.headset_path == headset["path"] and now < self.next_headset and "headset" in previous:
                 snapshot["headset"] = previous["headset"]
             else:
                 try:
-                    level = asyncio.run(asyncio.wait_for(read_headset(), 12))
+                    level = asyncio.run(asyncio.wait_for(read_headset(headset["product"]), 12))
                 except (BleakError, OSError, RuntimeError, TimeoutError):
                     level = None
-                snapshot["headset"] = self.reading(headset, level)
+                snapshot["headset"] = self.reading("headset", level)
                 self.next_headset = now + (300 if level is not None else 60)
         self.headset_path = headset["path"] if headset else None
         self.latest = snapshot
 
     @staticmethod
-    def reading(device, percent):
-        return {"name": device["product_string"], "percent": percent, "last_known": False,
+    def reading(kind, percent):
+        return {"name": kind, "percent": percent, "last_known": False,
                 "read_at": datetime.now().astimezone().isoformat(timespec="seconds") if percent is not None else None}

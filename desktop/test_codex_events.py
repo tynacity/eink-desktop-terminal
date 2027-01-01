@@ -101,17 +101,17 @@ class RolloutTests(unittest.TestCase):
         self.ask("q")
         self.append("response_item", type="function_call_output", call_id="q", output='{"accepted":true}')
         self.assertEqual(len(self.reader.turn.pending), 2)
-        self.answer("q", 0, "我在聊天里单独发")
+        self.answer("q", 0, "选项甲")
         self.append("response_item", type="message", role="user",
-                    content=[{"type": "input_text", "text": "这题先跳过"}])
+                    content=[{"type": "input_text", "text": "选项乙"}])
         self.append("event_msg", type="item_completed", turn_id="A", item={
             "type": "UserMessage", "client_id": "reply",
-            "content": [{"type": "text", "text": "这题先跳过"}, {"type": "local_image", "path": "detail.png"}],
+            "content": [{"type": "text", "text": "选项乙"}, {"type": "local_image", "path": "detail.png"}],
         })
         self.assertEqual(self.reader.turn.state, "confirm")
         self.answer("q", 0)
         self.assertEqual(self.reader.turn.state, "confirm")
-        self.answer("q", 1, "这题先跳过")
+        self.answer("q", 1, "选项乙")
         self.assertEqual(self.reader.turn.state, "working")
 
     def test_restart_ignores_late_completion_from_an_older_turn(self):

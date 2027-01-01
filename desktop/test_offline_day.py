@@ -74,7 +74,7 @@ class OfflineDayTests(unittest.TestCase):
             seed = root / "sample.json"
             seed.write_text(json.dumps({
                 "version": 1, "term": {"name": "测试学期", "first_week": 1, "last_week": 1,
-                                        "start_date": "2026-11-30"},
+                                        "start_date": "2035-11-26"},
                 "periods": [["09:00", "09:50"], ["10:10", "11:00"]],
                 "courses": [{"key": "studio", "name": "设计基础", "room": "A", "weekday": 1,
                              "first": 1, "last": 2}]}), encoding="utf8")
@@ -86,9 +86,9 @@ class OfflineDayTests(unittest.TestCase):
             agenda("todo", "done", str(todo["id"]))
             agenda("todo", "add", "带水杯")
             package = root / "monday.einkday"
-            self.assertEqual(export_day(date(2026, 11, 30), package, store)["minutes"], [0, 540, 660])
+            self.assertEqual(export_day(date(2035, 11, 26), package, store)["minutes"], [0, 540, 660])
             store.rename(root / "disconnected")
-            frame = lambda h, m: simulate(package, datetime(2026, 11, 30, h, m))[0]
+            frame = lambda h, m: simulate(package, datetime(2035, 11, 26, h, m))[0]
             before, during, gap, after = [frame(h, m) for h, m in [(8, 59), (9, 0), (9, 55), (11, 0)]]
             self.assertEqual(len({before, during, after}), 3)
             self.assertEqual(during, gap)
@@ -97,22 +97,22 @@ class OfflineDayTests(unittest.TestCase):
             self.assertTrue(page.getpixel((386, 281)))
             self.assertEqual(page.getpixel((386, 324)), 0)
             with self.assertRaisesRegex(ValueError, "只适用于"):
-                simulate(package, datetime(2026, 12, 1, 9, 0))
+                simulate(package, datetime(2035, 11, 27, 9, 0))
 
     def test_reconnect_reports_what_was_displayed_while_changes_were_coalesced(self):
         with TemporaryDirectory() as tmp:
             package = Path(tmp) / "short.einkday"
             with ZipFile(package, "w") as z:
                 minutes = [0, 540, 541, 542]
-                z.writestr("manifest.json", json.dumps({"version": 1, "date": "2026-11-30",
-                           "synced_at": "2026-11-29T20:00:00+08:00", "minutes": minutes}))
+                z.writestr("manifest.json", json.dumps({"version": 1, "date": "2035-11-26",
+                           "synced_at": "2035-11-25T20:00:00+08:00", "minutes": minutes}))
                 for n, minute in enumerate(minutes):
                     z.writestr(f"{minute:04d}.bin", bytes([n]) * FRAME_BYTES)
-            start = datetime(2026, 11, 30, 9, 0)
+            start = datetime(2035, 11, 26, 9, 0)
             frame, view = simulate(package, start.replace(minute=2, second=59), start_at=start)
             self.assertEqual((frame[0], view["retry_after_s"]), (1, 1))
-            self.assertEqual(view["next_change_at"], "2026-11-30T09:03:00+08:00")
+            self.assertEqual(view["next_change_at"], "2035-11-26T09:03:00+08:00")
             frame, view = simulate(package, start.replace(minute=3), start_at=start)
             self.assertEqual((frame[0], view["retry_after_s"]), (3, 180))
-            self.assertEqual(view["page_from"], "2026-11-30T09:02:00+08:00")
-            self.assertEqual(view["displayed_at"], "2026-11-30T09:03:00+08:00")
+            self.assertEqual(view["page_from"], "2035-11-26T09:02:00+08:00")
+            self.assertEqual(view["displayed_at"], "2035-11-26T09:03:00+08:00")

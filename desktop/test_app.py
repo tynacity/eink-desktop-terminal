@@ -246,7 +246,7 @@ class DesktopControlTests(unittest.TestCase):
 
     def test_busy_timetable_keeps_confirmed_frame_until_automatic_retry(self):
         self.window.settings.dashboard_style = "timetable"
-        lesson = {"date": "2026-11-30", "course": "版画入门", "room": "纸艺室",
+        lesson = {"date": "2035-11-26", "course": "版画入门", "room": "纸艺室",
                   "start": "09:15", "end": "11:00"}
         first = {"state": "free", "next": lesson}
         updated = {"state": "free", "next": {**lesson, "room": "陶艺室"}}
@@ -559,7 +559,7 @@ class DesktopControlTests(unittest.TestCase):
         seed = folder / "sample.json"
         seed.write_text(json.dumps({
             "version": 1,
-            "term": {"name": "测试", "first_week": 1, "last_week": 1, "start_date": "2026-11-30"},
+            "term": {"name": "测试", "first_week": 1, "last_week": 1, "start_date": "2035-11-26"},
             "periods": [["14:00", "14:50"], ["15:00", "15:50"]],
             "courses": [{"key": "studio", "name": "模型制作", "room": "A", "weekday": 1, "first": 1, "last": 2}],
         }), encoding="utf-8")
@@ -567,7 +567,7 @@ class DesktopControlTests(unittest.TestCase):
         first = agenda("todo", "add", "带材料")["todos"][0]
         self.window.settings.dashboard_style = "timetable"
         self.state.hold(180)
-        with patch("app_runtime.load_timetable", side_effect=lambda _: agenda("screen", "--at", "2026-11-30T14:55")), \
+        with patch("app_runtime.load_timetable", side_effect=lambda _: agenda("screen", "--at", "2035-11-26T14:55")), \
                 patch.object(backend, "render_dashboard", wraps=backend.render_dashboard) as render:
             monitor = SimpleNamespace(ready=threading.Event(), latest=Snapshot("confirm"))
             monitor.ready.set()

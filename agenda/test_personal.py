@@ -36,22 +36,22 @@ class PersonalAgendaTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in claim_reminders(self.path, now + timedelta(days=1))], [result["id"]])
 
     def test_home_counts_the_full_checklist_before_selecting_six_screen_rows(self):
-        at = datetime(2026, 12, 6, 19, 16)
+        at = datetime(2035, 12, 2, 18, 30)
         store = TodoStore(self.path.parent)
         timetable = self.path.with_name("timetable.sqlite3")
-        deadline = write_event(self.path, {"title": "还书", "kind": "deadline", "start": "2026-12-07 18:00"})
+        deadline = write_event(self.path, {"title": "还书", "kind": "deadline", "start": "2035-12-03 18:00"})
         view = screen_snapshot(timetable, at)
         self.assertEqual(view["todo_counts"], {"pending": 1, "total": 1})
         self.assertEqual(view["todos"], [])
         self.assertEqual([item["id"] for item in view["agenda_events"]], [deadline["id"]])
         write_event(self.path, {"done": True}, deadline["id"])
         self.assertEqual(screen_snapshot(timetable, at)["todo_counts"], {"pending": 0, "total": 1})
-        # A same-name undated task and D1 are separate items. Future D2..D20 do not exist yet.
+        # A same-name undated task and D1 are separate items. Only the current step exists.
         plain, = store.apply("add", text="还书")
         for number in range(6):
             store.apply("add", text=f"练习 {number}")
         store.apply("done", uid=plain["id"])
-        first = write_event(self.path, {"title": "练习", "start": "2026-12-06 09:00", "repeat": "progress", "steps": 20})
+        first = write_event(self.path, {"title": "练习", "start": "2035-12-02 09:00", "repeat": "progress", "steps": 3})
         view = screen_snapshot(timetable, at)
         self.assertEqual(len(view["todos"]), 6)
         self.assertEqual(view["todo_counts"], {"pending": 7, "total": 9})
@@ -60,29 +60,29 @@ class PersonalAgendaTests(unittest.TestCase):
 
     def test_checklist_migrates_legacy_todos_alongside_existing_events_once(self):
         store = TodoStore(self.path.parent)
-        write_event(self.path, {"title": "取书", "start": "2026-12-07 18:00"})
+        write_event(self.path, {"title": "取书", "start": "2035-12-03 18:00"})
         store.legacy = self.path.with_name("settings.json")
         store.legacy.write_text('{"todos":[{"text":"带卡","done":false}]}', encoding="utf-8")
-        at = datetime(2026, 12, 6, 19, 16)
+        at = datetime(2035, 12, 2, 18, 30)
         dated, todos = read_checklist(store, at)
         self.assertEqual([r["title"] for r in dated], ["取书"])
         self.assertEqual(todos, [{"id": 1, "text": "带卡", "done": False}])
         self.assertEqual(read_checklist(store, at), (dated, todos))
 
     def test_appointments_across_midnight_and_deadline_at_midnight(self):
-        evening = write_event(self.path, {"title": "晚间讨论", "start": "2026-11-30 23:00",
-                                          "end": "2026-12-01 00:30"})
-        write_event(self.path, {"title": "晚课", "start": "2026-11-30 22:00", "end": "2026-12-01 00:00"})
-        due = write_event(self.path, {"title": "交作业", "kind": "deadline", "start": "2026-11-30T16:00+00:00"})
+        evening = write_event(self.path, {"title": "晚间讨论", "start": "2035-11-30 23:00",
+                                          "end": "2035-12-01 00:30"})
+        write_event(self.path, {"title": "晚课", "start": "2035-11-30 22:00", "end": "2035-12-01 00:00"})
+        due = write_event(self.path, {"title": "交作业", "kind": "deadline", "start": "2035-11-30T16:00+00:00"})
         items = read_events(self.path)
-        self.assertEqual([i["title"] for i in events_on(items, date(2026, 12, 1))], ["晚间讨论", "交作业"])
-        at_midnight = personal_summary({}, items, datetime.fromisoformat("2026-11-30T16:00+00:00"))
+        self.assertEqual([i["title"] for i in events_on(items, date(2035, 12, 1))], ["晚间讨论", "交作业"])
+        at_midnight = personal_summary({}, items, datetime.fromisoformat("2035-11-30T16:00+00:00"))
         self.assertEqual(at_midnight["featured_event"]["id"], evening["id"])
         self.assertEqual(at_midnight["event_note"]["label"], "现在截止")
-        after = personal_summary({}, items, datetime.fromisoformat("2026-12-01T00:30"))
+        after = personal_summary({}, items, datetime.fromisoformat("2035-12-01T00:30"))
         self.assertEqual((after["featured_event"]["id"], after["featured_event"]["label"]), (due["id"], "已过截止时间"))
         write_event(self.path, {"done": True}, due["id"])
-        self.assertEqual(personal_summary({}, read_events(self.path), datetime.fromisoformat("2026-12-01T00:31")), {})
+        self.assertEqual(personal_summary({}, read_events(self.path), datetime.fromisoformat("2035-12-01T00:31")), {})
 
     def test_courses_and_personal_items_share_the_headline(self):
         event = write_event(self.path, {"title": "见面", "start": "2026-12-01 08:30", "place": "西门"})
@@ -101,7 +101,7 @@ class PersonalAgendaTests(unittest.TestCase):
         item = write_event(self.path, {"title": "讨论", "start": "2026-12-02 14:00", "end": "2026-12-02 15:30"})
         uid = item["id"]
         write_event(self.path, {"done": True}, uid)
-        edited = write_event(self.path, {"place": "B202"}, uid)
+        edited = write_event(self.path, {"place": "图书室"}, uid)
         self.assertTrue(edited["done"])
         with self.assertRaises(ValueError):
             write_event(self.path, {"end": "2026-12-02 13:00"}, uid)
@@ -142,7 +142,7 @@ class PersonalAgendaTests(unittest.TestCase):
         self.assertEqual(screen_snapshot(path, late + timedelta(days=25))["featured_event"]["number"], 20)
 
     def test_monthly_dates_restore_anchor_and_completion_is_per_month(self):
-        first = write_event(self.path, {"title": "续费", "start": "2027-01-31 10:00", "repeat": "monthly"})
+        first = write_event(self.path, {"title": "盘点", "start": "2027-01-31 10:00", "repeat": "monthly"})
         def on_day(iso):
             return events_on(read_events(self.path), date.fromisoformat(iso))
         feb = on_day("2027-02-28")[0]
@@ -154,35 +154,35 @@ class PersonalAgendaTests(unittest.TestCase):
         self.assertFalse(on_day("2027-01-31")[0]["done"])
         self.assertTrue(on_day("2027-02-28")[0]["done"])
         self.assertFalse(on_day("2027-03-31")[0]["done"])
-        write_event(self.path, {"title": "订阅续费"}, first["series_id"])
-        self.assertEqual(on_day("2027-02-28")[0]["title"], "订阅续费")
+        write_event(self.path, {"title": "月末盘点"}, first["series_id"])
+        self.assertEqual(on_day("2027-02-28")[0]["title"], "月末盘点")
         with self.assertRaises(ValueError):
             write_event(self.path, {"start": "2027-01-25 10:00"}, first["series_id"])
         write_event(self.path, {}, first["series_id"], remove=True)
         self.assertEqual(read_events(self.path), [])
 
     def test_reminders_survive_restarts_suppression_and_clock_changes(self):
-        first = write_event(self.path, {"title": "练习", "start": "2026-12-01 09:00", "repeat": "progress", "steps": 2})
-        month = write_event(self.path, {"title": "续费", "start": "2026-10-31 11:00", "repeat": "monthly"})
-        now = datetime(2026, 12, 1, 9)
+        first = write_event(self.path, {"title": "练习", "start": "2035-12-01 09:00", "repeat": "progress", "steps": 2})
+        month = write_event(self.path, {"title": "盘点", "start": "2035-10-31 11:00", "repeat": "monthly"})
+        now = datetime(2035, 12, 1, 9)
         with ThreadPoolExecutor(2) as pool:
             reads = [pool.submit(claim_reminders, self.path, now) for _ in range(2)]
             notices = [item for future in reads for item in future.result()]
         self.assertCountEqual([(r["title"], r["start"]) for r in notices],
-                              [("D1 · 练习", "2026-12-01T09:00"), ("续费", "2026-11-30T11:00")])
+                              [("D1 · 练习", "2035-12-01T09:00"), ("盘点", "2035-11-30T11:00")])
         self.assertEqual(claim_reminders(self.path, now), [])
-        self.assertEqual(claim_reminders(self.path, datetime(2026, 12, 2, 8, 59)), [])
-        self.assertEqual([r["id"] for r in claim_reminders(self.path, datetime(2026, 12, 2, 9))], [first["id"]])
+        self.assertEqual(claim_reminders(self.path, datetime(2035, 12, 2, 8, 59)), [])
+        self.assertEqual([r["id"] for r in claim_reminders(self.path, datetime(2035, 12, 2, 9))], [first["id"]])
         self.assertEqual(claim_reminders(self.path, now), [])
-        write_event(self.path, {"done": True}, first["id"], now=datetime(2026, 12, 2, 12))
-        self.assertEqual(claim_reminders(self.path, datetime(2026, 12, 2, 23)), [])
+        write_event(self.path, {"done": True}, first["id"], now=datetime(2035, 12, 2, 12))
+        self.assertEqual(claim_reminders(self.path, datetime(2035, 12, 2, 23)), [])
         write_event(self.path, {"remind": False}, first["series_id"])
-        self.assertEqual(claim_reminders(self.path, datetime(2026, 12, 31, 10, 59)), [])
-        self.assertEqual([r["series_id"] for r in claim_reminders(self.path, datetime(2026, 12, 31, 11))],
+        self.assertEqual(claim_reminders(self.path, datetime(2035, 12, 31, 10, 59)), [])
+        self.assertEqual([r["series_id"] for r in claim_reminders(self.path, datetime(2035, 12, 31, 11))],
                          [month["series_id"]])
 
     def test_early_monthly_completion_shows_next_unpaid_month(self):
-        first = write_event(self.path, {"title": "续费", "start": "2027-01-31 10:00", "repeat": "monthly"})
+        first = write_event(self.path, {"title": "盘点", "start": "2027-01-31 10:00", "repeat": "monthly"})
         early = datetime(2027, 1, 20, 12)
         write_event(self.path, {"done": True}, first["id"], now=early)
         self.assertEqual(personal_summary({}, read_events(self.path), early)["featured_event"]["start"],

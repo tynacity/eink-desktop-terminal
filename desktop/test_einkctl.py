@@ -9,10 +9,68 @@ from unittest.mock import MagicMock, patch
 import zlib
 
 from PIL import Image
+from PySide6.QtWidgets import QApplication
 
 import einkctl
 import main as backend
 from app_runtime import RefreshState, Settings
+
+# Mixed test runs may construct widgets after the CLI first asks for a Qt instance.
+qt_app = QApplication.instance() or QApplication(["test_einkctl", "-platform", "offscreen"])
+
+
+class PeripheralConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "local" / "peripherals.json"
+        self.enterContext(patch.object(einkctl.battery, "PROFILE_FILE", self.path))
+        self.scan = self.enterContext(patch.object(einkctl.battery.hid, "enumerate"))
+        self.device = dict(vendor_id=0xabcd, product_id=1, interface_number=2, usage_page=0xff01, usage=1,
+                           product_string="Demo Mouse", path=b"private path", serial_number="private serial")
+
+    def invoke(self, *args, expected=0):
+        out = StringIO()
+        with redirect_stdout(out):
+            code = einkctl.main(["peripherals", *args])
+        self.assertEqual(code, expected, out.getvalue())
+        return json.loads(out.getvalue())
+
+    def test_only_explicit_selection_persists_and_never_saves_device_paths(self):
+        self.scan.return_value = [self.device]
+        result = self.invoke("list")
+        self.assertEqual(result["candidates"], [{"kind": "mouse", "usb_id": "abcd:0001", "product": "Demo Mouse"}])
+        self.assertFalse(self.path.exists())
+        result = self.invoke("enable", "mouse", "ABCD:0001")
+        self.assertEqual(result["enabled"], ["mouse"])
+        self.assertNotIn("Demo Mouse", str(result))
+        self.assertEqual(einkctl.battery.load_profiles(), {"mouse": {"usb_id": "abcd:0001", "product": "Demo Mouse"}})
+        self.scan.return_value = [dict(self.device, interface_number=3, usage_page=0xff02, usage=2,
+                                       product_id=2, product_string="Demo Audio")]
+        self.assertEqual(self.invoke("enable", "headset", "abcd:0002")["enabled"], ["headset", "mouse"])
+        self.scan.reset_mock()
+        self.assertEqual(self.invoke("disable", "mouse")["enabled"], ["headset"])
+        self.assertEqual(self.invoke("disable", "headset")["enabled"], [])
+        self.assertEqual(einkctl.battery.load_profiles(), {})
+        self.scan.assert_not_called()
+
+    def test_reject_wildcards_and_ambiguous_receivers_without_overwriting(self):
+        for invalid in ("*", "0000:0001", "ABCD:0000", "abcd:*"):
+            self.invoke("enable", "mouse", invalid, expected=2)
+        self.scan.assert_not_called()
+        self.scan.return_value = [self.device]
+        self.invoke("enable", "mouse", "abcd:0001")
+        previous = self.path.read_bytes()
+        for found in ([], [self.device, self.device], [dict(self.device, product_string="")]):
+            self.scan.return_value = found
+            self.invoke("enable", "mouse", "abcd:0001", expected=2)
+            self.assertEqual(self.path.read_bytes(), previous)
+
+    def test_configuration_errors_do_not_disclose_paths_or_content(self):
+        for failure, code, expected in [(PermissionError("PRIVATE_PATH"), "STORE-005", 4),
+                                        (ValueError("PRIVATE_PRODUCT"), "INPUT-001", 2)]:
+            with patch.object(einkctl.battery, "load_profiles", side_effect=failure):
+                result = self.invoke("list", expected=expected)
+                self.assertEqual(result["code"], code)
+                self.assertNotIn("PRIVATE_", str(result))
 
 
 class PushTests(unittest.TestCase):

@@ -13,19 +13,19 @@ class DashboardTests(unittest.TestCase):
     def test_ended_term_caption_shows_only_the_vacation_countdown(self):
         for days, label in [(12, "还有 12 天放假"), (1, "还有 1 天放假"), (0, "今天放假"), (None, "")]:
             with self.subTest(days=days):
-                record = {"state": "ended", "end_date": "2026-11-29"}
+                record = {"state": "ended", "end_date": "2035-11-25"}
                 if days is not None:
                     record["days_until_vacation"] = days
-                page = backend.render_dashboard({}, datetime(2026, 11, 30), style="timetable", timetable=record)
+                page = backend.render_dashboard({}, datetime(2035, 11, 26), style="timetable", timetable=record)
                 caption = page.crop((24, 186, 274, 218))
                 expected = Image.new("1", caption.size, 1)
                 timetable_home.text(expected, 0, 16, label, 23, timetable_home.REGULAR)
                 self.assertEqual(caption.tobytes(), expected.tobytes())
 
     def test_pre_term_header_does_not_claim_the_upcoming_week_is_current(self):
-        record = dict(state="unrecorded", week=15, week_start="2026-11-30",
-                      week_end="2026-12-06", today_count=0, lessons=[])
-        when = datetime(2026, 11, 28, 8)
+        record = dict(state="unrecorded", week=10, week_start="2035-11-26",
+                      week_end="2035-12-02", today_count=0, lessons=[])
+        when = datetime(2035, 11, 24, 8)
         def caption():
             image = backend.render_dashboard({}, when, style="timetable", timetable=record, show_metrics=False)
             return image.crop((262, 44, 435, 71)).convert("L").getextrema()
@@ -34,16 +34,16 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(caption(), (0, 255))
 
     def test_home_updates_current_room_and_lists_the_next_course_once(self):
-        lesson = dict(id="2026-12-01/a", date="2026-12-01", course="课程", room="A201",
-                      start="09:00", end="12:00", cancelled=False, changed=False)
-        next_lesson = {**lesson, "id": "b", "start": "14:00", "end": "16:00", "room": "C301"}
+        lesson = dict(id="2035-11-27/a", date="2035-11-27", course="课程", room="石榴厅",
+                      start="09:15", end="11:00", cancelled=False, changed=False)
+        next_lesson = {**lesson, "id": "b", "start": "14:00", "end": "16:00", "room": "甲展厅"}
         record = dict(state="in_class", current=lesson, next=next_lesson, today_count=2,
-                      week=15, week_start="2026-11-30", week_end="2026-12-06", lessons=[lesson, next_lesson])
+                      week=10, week_start="2035-11-26", week_end="2035-12-02", lessons=[lesson, next_lesson])
         def render():
-            return backend.render_dashboard({"cpu": 10, "gpu": None, "ram": 53}, datetime(2026, 12, 1, 10),
+            return backend.render_dashboard({"cpu": 10, "gpu": None, "ram": 53}, datetime(2035, 11, 27, 10),
                                             style="timetable", timetable=record, codex_state="confirm")
         initial = render()
-        lesson["room"] = "B203"
+        lesson["room"] = "橙花厅"
         updated = render()
         self.assertEqual((updated.mode, updated.size, len(backend.encode_image(updated))),
                          ("1", (648, 480), 38880))
@@ -51,7 +51,7 @@ class DashboardTests(unittest.TestCase):
         self.assertNotEqual(initial.crop(location).tobytes(), updated.crop(location).tobytes())
         self.assertEqual(initial.crop((24, 272, 624, 418)).tobytes(), updated.crop((24, 272, 624, 418)).tobytes())
         self.assertEqual(updated.crop((24, 313, 624, 418)).convert("L").getextrema(), (255, 255))
-        next_lesson["room"] = "C302"
+        next_lesson["room"] = "乙展厅"
         room = (500, 270, 624, 305)
         self.assertNotEqual(render().crop(room).tobytes(), updated.crop(room).tobytes())
         self.assertEqual(initial.crop((0, 0, 648, 77)).tobytes(), updated.crop((0, 0, 648, 77)).tobytes())
@@ -59,7 +59,7 @@ class DashboardTests(unittest.TestCase):
     def test_todo_column_collapses_and_only_hidden_unfinished_items_count(self):
         todos = [{"text": str(i), "done": i >= 5} for i in range(6)]
         def render(items):
-            return backend.render_dashboard({}, datetime(2026, 12, 5, 10), style="timetable",
+            return backend.render_dashboard({}, datetime(2035, 12, 1, 10), style="timetable",
                         timetable={"state": "free", "today_count": 0}, todos=items)
         full = render(todos)
         wide = render([])
@@ -74,8 +74,8 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(render(todos).tobytes(), wide.tobytes())
 
     def test_home_displays_the_unified_pending_count_with_each_layout(self):
-        at = datetime(2026, 12, 6, 19, 16)
-        event = dict(id=1, kind="deadline", title="还书", start="2026-12-07T18:00", place="", done=False)
+        at = datetime(2035, 12, 2, 18, 30)
+        event = dict(id=1, kind="deadline", title="还书", start="2035-12-03T18:00", place="", done=False)
         record = dict(state="free", today_count=0, agenda_events=[event], todo_counts={"pending": 1, "total": 1})
 
         def labels(todos):

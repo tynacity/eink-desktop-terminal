@@ -30,7 +30,7 @@ $python = ".\desktop\.venv\Scripts\python.exe"
 - 从左侧进入「日历」或「设备总览」。也可以用 `--page agenda`、`--page device` 直接打开。旧入口 `agenda/app.py` 仍会打开课表。
 - 运行 `& $python desktop/app.py --compact` 打开「今日小窗」，查看当前和下一项安排、时间及地点，可以置顶。点「周课表」回到完整窗口。
 - 只想生成预览，可运行 `& $python desktop/einkctl.py preview --dashboard --dashboard-style timetable --output desktop/output/preview-example.png`。
-- 连接设备后，用 `& $python desktop/einkctl.py status` 查看串口和冷却状态。用 `& $python desktop/einkctl.py --help` 查看传图、自动更新等命令。公开分享状态输出前，请先隐去本机路径和设备名称。
+- 连接设备后，用 `& $python desktop/einkctl.py status` 查看串口和冷却状态。用 `& $python desktop/einkctl.py --help` 查看传图、自动更新等命令。分享诊断信息前，请先隐去本机路径、日程和设备名称。
 - 图片排队时，用 `einkctl restore` 或点击「返回电脑状态页」可以撤下图片。已经开始传图时会先传完，冷却后再读最新课表、待办和 Codex 状态。
 - 拔线前，点击「安全拔出」或运行 `& $python desktop/einkctl.py eject`。看到「可以拔出」或 `safe_to_unplug: true` 后即可拔线。尚未确认时可点「重新检查」。重新接入后，点击「恢复连接」或运行 `& $python desktop/einkctl.py resume`。程序会恢复之前的更新方式，继续遵守刷新间隔。暂停期间仍可编辑和预览。
 
@@ -51,11 +51,25 @@ V2 首页可以按自然分钟更新。安装支持分钟局刷的接收固件�
 
 在控制台取消「显示外边框」，或运行 `einkctl settings set --no-dashboard-border`。联机首页在下一次全刷时应用设置。新版主板绘制的离线学期课表和新导出的单日页面均不画外框，保留分隔线和待办勾选框。
 
-联机首页右下角显示兼容耳机和鼠标的电量。圆环分十格，每格代表 10% 电量，不足一格按一格显示。电量为 0% 时显示空环，读不到电量时只显示带斜杠的图标。电量随首页刷新更新，离线课表不显示电量。
-
-运行 `einkctl status` 可在 `batteries` 中查看电量百分比和读取时间。标有 `last_known` 的数值是上次成功读取的电量。
-
 个人终端的 `agendactl todo list` 返回固定 ID，可用 `agendactl todo done ID` 勾选。控制台的 `einkctl todo done 1` 沿用从 1 开始的列表序号。两套 CLI 都支持 `list/add/edit/done/undo/remove`。
+
+### 可选的外设电量
+
+默认不读取外设电量。接好接收器后，运行以下命令查看候选设备。列表会显示本机设备的产品名和 USB 编号，请勿直接公开。接口匹配只代表设备可以列出，开启前请确认设备支持相应的电量读取协议。
+
+```powershell
+& $python desktop/einkctl.py peripherals list
+```
+
+从列表中找到要使用的设备，将下例的 `1234:5678` 换成它的 `usb_id`。鼠标使用 `mouse`，耳机使用 `headset`，两者分别设置。一次只连接一个同类型、同编号的接收器。
+
+```powershell
+& $python desktop/einkctl.py peripherals enable mouse 1234:5678
+```
+
+设置保存在当前用户的 `%LOCALAPPDATA%\EInkDesktopTerminalCommunity\peripherals.json`，只记录设备类型、USB 编号和产品名。使用 `peripherals disable mouse` 或 `peripherals disable headset` 移除对应配置。设置在下次读取时生效。没有唯一匹配的接收器时会跳过读取。
+
+联机首页右下角的电量圆环分十格，每格代表 10% 电量，不足一格按一格显示。0% 显示空环，未配置或读不到电量时显示带斜杠的图标。离线课表不显示电量。`einkctl status` 的 `batteries` 中可查看电量和读取时间，`last_known` 表示上次成功读到的电量。
 
 ### 循环与递进日程
 

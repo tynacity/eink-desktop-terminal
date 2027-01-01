@@ -18,12 +18,12 @@ class OfflineTermTests(unittest.TestCase):
         from app_runtime import load_timetable
         import main as backend
 
-        moment = datetime.fromisoformat("2026-12-01T08:00+08:00")
+        moment = datetime.fromisoformat("2035-11-27T08:00+08:00")
         with TemporaryDirectory() as tmp:
             folder = Path(tmp)
             source = folder / "term.json"
             source.write_text(json.dumps({"version": 1, "term": {"name": "测试", "first_week": 1,
-                "last_week": 1, "start_date": "2026-11-30"}, "periods": [["09:00", "09:50"]],
+                "last_week": 1, "start_date": "2035-11-26"}, "periods": [["09:00", "09:50"]],
                 "courses": [{"key": "a", "name": "早课", "room": "A", "weekday": 2, "first": 1, "last": 1}]}),
                 encoding="utf8")
             import_file(database_path(folder), source)
@@ -99,28 +99,28 @@ class OfflineTermTests(unittest.TestCase):
             directory = Path(temporary)
             source = directory / "table.json"
             source.write_text(json.dumps({
-                "version": 1, "term": {"name":"测试", "first_week":15, "last_week":16,
-                                         "start_date":"2026-11-30"},
+                "version": 1, "term": {"name":"测试", "first_week":10, "last_week":11,
+                                         "start_date":"2035-11-26"},
                 "periods":[["09:00","09:50"],["10:10","11:00"]],
                 "courses":[{"key":"fri","name":"示例甲","room":"A","weekday":5,"first":1,"last":2},
                            {"key":"mon","name":"示例乙","room":"B","weekday":1,"first":1,"last":2}]}),
                 encoding="utf8")
             path = database_path(directory)
             import_file(path, source)
-            change_lesson(path,"2026-11-30/mon",{"cancelled":True})
-            change_lesson(path,"2026-12-07/mon",{"room":"C"})
+            change_lesson(path,"2035-11-26/mon",{"cancelled":True})
+            change_lesson(path,"2035-12-03/mon",{"room":"C"})
             original = make_term(directory)
             store = TodoStore(directory)
             store.apply("add",text="带书")
             packet = make_term(directory)
             self.assertEqual(packet,make_term(directory))
             self.assertEqual((summary(packet)["courses"],summary(packet)["todos"]),(3,1))
-            scenes = [("11-29T21:00","unrecorded",None), ("12-04T09:55","in_class",15),
-                      ("12-04T11:00","classes_finished",15), ("12-05T00:00","free",15),
-                      ("12-06T23:59","free",15), ("12-07T00:00","next_class",16),
-                      ("12-07T09:00","in_class",16), ("12-14T00:00","ended",None)]
+            scenes = [("11-25T21:00","unrecorded",None), ("11-30T09:55","in_class",10),
+                      ("11-30T11:00","classes_finished",10), ("12-01T00:00","free",10),
+                      ("12-02T23:59","free",10), ("12-03T00:00","next_class",11),
+                      ("12-03T09:00","in_class",11), ("12-10T00:00","ended",None)]
             for stamp, state, week in scenes:
-                at = datetime.fromisoformat("2026-"+stamp)
+                at = datetime.fromisoformat("2035-"+stamp)
                 frame, result = render_term(packet, at)
                 self.assertEqual((result["state"],result["week"]),(state,week))
                 self.assertEqual(len(frame),38880)

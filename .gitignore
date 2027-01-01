@@ -11,6 +11,9 @@ hardware/logs/
 hardware/datasheets/
 agenda/data/
 desktop/output/
+peripherals.json
+peripherals.json.lock
+peripherals.tmp
 *.sqlite*
 *.db
 *.exe
