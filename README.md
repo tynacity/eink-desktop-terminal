@@ -30,7 +30,7 @@ $python = ".\desktop\.venv\Scripts\python.exe"
 - 从左侧进入「日历」或「设备总览」。也可以用 `--page agenda`、`--page device` 直接打开。旧入口 `agenda/app.py` 仍会打开课表。
 - 运行 `& $python desktop/app.py --compact` 打开「今日小窗」，查看当前和下一项安排、时间及地点，可以置顶。点「周课表」回到完整窗口。
 - 只想生成预览，可运行 `& $python desktop/einkctl.py preview --dashboard --dashboard-style timetable --output desktop/output/preview-example.png`。
-- 连接设备后，用 `& $python desktop/einkctl.py status` 查看串口和冷却状态。用 `& $python desktop/einkctl.py --help` 查看传图、自动更新等命令。
+- 连接设备后，用 `& $python desktop/einkctl.py status` 查看串口和冷却状态。用 `& $python desktop/einkctl.py --help` 查看传图、自动更新等命令。公开分享状态输出前，请先隐去本机路径和设备名称。
 - 图片排队时，用 `einkctl restore` 或点击「返回电脑状态页」可以撤下图片。已经开始传图时会先传完，冷却后再读最新课表、待办和 Codex 状态。
 - 拔线前，点击「安全拔出」或运行 `& $python desktop/einkctl.py eject`。看到「可以拔出」或 `safe_to_unplug: true` 后即可拔线。尚未确认时可点「重新检查」。重新接入后，点击「恢复连接」或运行 `& $python desktop/einkctl.py resume`。程序会恢复之前的更新方式，继续遵守刷新间隔。暂停期间仍可编辑和预览。
 
@@ -47,13 +47,13 @@ V2 首页可以按自然分钟更新。安装支持分钟局刷的接收固件�
 
 时钟、待办和 Codex 状态在整分钟合并更新。首次全刷建立底图，最多局刷五次，第六分钟全刷。换日期、课程状态、版式或大幅修改页面会提前请求全刷，等待全刷间隔结束后显示最新安排。底部三条性能条只随全刷更新，显示本周期 CPU、GPU 的平均值、括号内的峰值以及当时的内存用量。`status` 的 `minute_refresh` 可查看次数与下一整分钟。
 
-接入 SHT4x（I²C 地址 `0x44`，SDA 为 GPIO21，SCL 为 GPIO22）并更新主板和桌面端后，联机首页在日期旁显示温度和相对湿度。每次首页全刷前测一次，局刷期间保持原值。没有传感器、固件不支持或本次读数校验失败时，下一张全刷画面会留空。离线课表不显示温湿度。运行 `einkctl status` 可在 `last_environment` 查看本次运行中最近确认上屏的温度（°C）、湿度（%）和测量时间。查看状态和重新生成预览都不会触发测量。
+接入兼容的温湿度传感器后，联机首页在日期旁显示温度和相对湿度。每次全刷前读取一次，局刷期间保持原值。没有有效读数时，该区域留空。运行 `einkctl status` 可在 `last_environment` 中查看最近确认上屏的读数和测量时间。查看状态和生成预览都不会触发测量。离线课表不显示温湿度。
 
-装上外壳后，可在控制台取消「显示外边框」，或运行 `einkctl settings set --no-dashboard-border`。联机首页在下一次全刷时应用设置。新版主板绘制的离线学期课表和新导出的单日页面均不画外框，保留分隔线和待办勾选框。
+在控制台取消「显示外边框」，或运行 `einkctl settings set --no-dashboard-border`。联机首页在下一次全刷时应用设置。新版主板绘制的离线学期课表和新导出的单日页面均不画外框，保留分隔线和待办勾选框。
 
-联机首页右下角用耳机和鼠标图标显示电量。每个圆环分十格，1%～10% 填一格，11%～20% 填两格，依次类推。0% 显示空环。设备未连接或最近一次没读到电量时，只显示带斜杠的图标。圆环随下一次首页刷新更新。
+联机首页右下角显示兼容耳机和鼠标的电量。圆环分十格，每格代表 10% 电量，不足一格按一格显示。电量为 0% 时显示空环，读不到电量时只显示带斜杠的图标。电量随首页刷新更新，离线课表不显示电量。
 
-迈从 A7 Ultra 通过 2.4G 接收器约每分钟读取一次。iKF‑V11 Max 通过 2.4G 传输音频，电脑通过蓝牙约每五分钟读取一次耳机电量。运行 `einkctl status` 可在 `batteries` 中查看设备返回的百分比和读取时间。鼠标最近十分钟内的旧读数标为 `last_known`。离线课表隐藏这两个圆环。
+运行 `einkctl status` 可在 `batteries` 中查看电量百分比和读取时间。标有 `last_known` 的数值是上次成功读取的电量。
 
 个人终端的 `agendactl todo list` 返回固定 ID，可用 `agendactl todo done ID` 勾选。控制台的 `einkctl todo done 1` 沿用从 1 开始的列表序号。两套 CLI 都支持 `list/add/edit/done/undo/remove`。
 
@@ -61,11 +61,11 @@ V2 首页可以按自然分钟更新。安装支持分钟局刷的接收固件�
 
 在任一视图输入名称，点「日期与重复…」选择重复方式，首次时间按北京时间填写。命令行也可以统一使用 `agendactl add "名称"`，有日期时加上 `--at "2027-01-01 09:00"`。
 
-- **每日递进**适合分步任务。填总步数（如 20），清单和日历都会显示 D1。任一边勾完，D1 留在完成记录，D2 排在次日的同一时间。漏做时保留原步骤，补做后次日继续。提前完成时，下一步保留原定间隔。完成最后一步后结束，在「已完成」里可以从最近一步起撤销。
+- **每日递进**适合分步任务。填入总步数，清单和日历都会显示 D1。任一边勾完，D1 留在完成记录，D2 排在次日的同一时间。漏做时保留原步骤，补做后次日继续。提前完成时，下一步保留原定间隔。完成最后一步后结束，在「已完成」里可以从最近一步起撤销。
 - **每月固定日**沿用首次日期和时间。例如从 1 月 31 日开始，二月取月底，三月仍在 31 日。勾选只完成当期。双击名称可修改整组，完成记录按期保留。
 - 选中「到点在电脑上提醒我」后，桌面终端运行时（含系统托盘）会发出 Windows 通知。单次安排到点提醒一次，每日任务到点仍未完成时每天提醒一次。每月事项每期提醒一次，重开终端时补最近到期且尚未提醒、未完成的一期。点击通知可打开相应日期。联机墨水屏随原刷新队列显示最新安排。
 
-命令行用 `event add "练习" --at "2027-01-01 09:00" --repeat progress --steps 20` 创建递进任务，用 `--repeat monthly` 创建每月日程。循环日程默认开启提醒，可加 `--no-remind` 关闭。`event list` 返回的 `id`（如 `3/1`）用于 `event done` 和 `event undo`，`series_id` 用于修改或删除整组。`event list --date YYYY-MM-DD` 查看指定日期。
+命令行用 `event add "速写练习" --at "2027-01-01 09:00" --repeat progress --steps 3` 创建递进任务，用 `--repeat monthly` 创建每月日程。循环日程默认开启提醒，可加 `--no-remind` 关闭。`event list` 返回的 `id`（如 `3/1`）用于 `event done` 和 `event undo`，`series_id` 用于修改或删除整组。`event list --date YYYY-MM-DD` 查看指定日期。
 
 ## 离线课表
 
@@ -89,8 +89,8 @@ V2 首页可以按自然分钟更新。安装支持分钟局刷的接收固件�
 `offline export` 把指定日期的课前、上课和课后画面存入一个文件。页面保留课程、教室、最近同步的待办和同步时间。连排课程在课间继续显示「正在上课」。导出后可以关闭个人终端，把文件带到另一台电脑模拟换页。
 
 ```powershell
-& $python desktop/einkctl.py offline export 2026-11-30 --output monday.einkday
-& $python desktop/einkctl.py offline simulate monday.einkday --at 2026-11-30T15:55 --output monday.png
+& $python desktop/einkctl.py offline export 2026-12-07 --output monday.einkday
+& $python desktop/einkctl.py offline simulate monday.einkday --at 2026-12-07T09:30 --output monday.png
 & $python desktop/einkctl.py offline install monday.einkday
 & $python desktop/einkctl.py offline start
 & $python desktop/einkctl.py offline status
@@ -102,17 +102,17 @@ V2 首页可以按自然分钟更新。安装支持分钟局刷的接收固件�
 
 `offline status` 会读回设备实际显示的页面起点 `page_from`、完成时间 `displayed_at`、校验值 `displayed_crc32` 和剩余等待秒数 `retry_after_s`。时间字段是 Unix 秒，0 表示尚无记录。用 `follow` 恢复联机首页，电脑会遵守设备剩余的刷新间隔。「安全拔出」会暂停换页。完全断电会保留课表和纸面，重新供电后用 `offline start` 校时。当天结束后保留最后一页。
 
-用带功率显示的充电宝，可在 5 分钟内观察一次离线全刷和刷新后的待机功率。[离线功耗观察单](hardware/离线功耗观察单.md)
+全刷和待机功率的测量方法见[离线功耗观察单](hardware/离线功耗观察单.md)。
 
 ## Codex 状态
 
 控制台默认汇总当前 Windows 用户的 Codex 桌面主对话。命令行、IDE、子任务和归档对话不参与汇总。多个对话同时活动时，优先呈现「需要确认」，其后是「工作中」。控制台随事件更新，V2 首页在整分钟显示最新头像。
 
-在提问卡里提交回复，只收起对应题目的提醒。想略过这题或另发图片，可以在卡片里写「这题先跳过」或「我在聊天里单独发」并提交。在普通聊天里发文字或图片，所有待答提醒都会保留。如果只点卡片上的「跳过」，这项提醒会保留到本轮结束或中断。
+在提问卡里提交回复后，只有对应的提醒会消失。普通聊天消息不会清除待答提醒。只点「跳过」时，提醒会保留到本轮结束或中断。
 
 `einkctl status` 中的 `codex.scope`、`project`、`working_threads`、`waiting_threads` 和 `pending_questions` 分别给出范围（`machine`）、当前显示对话的目录、工作对话数、仍有待答提醒的对话数和问题数。`last_displayed_codex` 是实屏最近确认的头像。
 
-如需观察各项目的权限检查，可将下列处理器并入当前用户的 Codex 配置（默认 `~/.codex/hooks.json`），把示例路径换成本仓库中脚本的绝对路径，再到 Codex 的 Hooks 设置中审查并信任。脚本仅在本机保存最近一次检查的会话、轮次和时间。CLI 的 `codex.permission_observed_at` 显示当前所选对话本轮的观察时间。自动审核也会触发权限检查，问号按上面的待答提醒规则显示。[Codex Hooks](https://learn.chatgpt.com/docs/hooks)
+如需观察各项目的权限检查，可将下列处理器并入当前用户的 Codex 配置（默认 `~/.codex/hooks.json`），把 `<项目目录>` 换成本仓库的绝对路径，路径分隔符用 `/`，再到 Codex 的 Hooks 设置中审查并信任。脚本仅在本机保存最近一次检查的会话、轮次和时间。CLI 的 `codex.permission_observed_at` 显示当前所选对话本轮的观察时间。自动审核也会触发权限检查，问号按上面的待答提醒规则显示。[Codex Hooks](https://learn.chatgpt.com/docs/hooks)
 
 ```json
 {
@@ -120,7 +120,7 @@ V2 首页可以按自然分钟更新。安装支持分钟局刷的接收固件�
     "PermissionRequest": [{
       "hooks": [{
         "type": "command",
-        "command": "py -3 -I \"C:/your-project/desktop/codex_hook.py\"",
+        "command": "py -3 -I \"<项目目录>/desktop/codex_hook.py\"",
         "async": true,
         "timeout": 5
       }]
@@ -160,7 +160,7 @@ V2 首页可以按自然分钟更新。安装支持分钟局刷的接收固件�
 3. 编译使用 PlatformIO Core。构建产物位于 `firmware/.pio/build/esp32-l/`。需要写入开发板时，连接设备，关闭占用串口的程序，再运行 `pio run -d firmware -t upload`。
 
 ```powershell
-& $python firmware/prepare_driver.py "D:\Downloads\A32-GDEY0583T81-FP4G-V2.0\GDEY0583T81_Arduino"
+& $python firmware/prepare_driver.py ".\GDEY0583T81_Arduino"
 pio run -d firmware
 ```
 
